@@ -31,7 +31,8 @@ Get the current builds from [GitHub Releases](https://github.com/justin-wg/AdbTo
 | Platform | Package | How to run |
 | --- | --- | --- |
 | macOS 13.3 or later, Apple Silicon | `AdbTool-<version>-macos-arm64.dmg` | Open the disk image and drag the app into Applications. |
-| Windows x64 | `AdbTool-<version>-windows-x64.exe` | Run the portable executable directly. Microsoft Edge WebView2 Runtime is required. |
+| Windows x86 or x64, installer | `AdbTool-<version>-windows-<arch>-setup.exe` | Choose your Windows architecture. Setup downloads and installs the Microsoft Edge WebView2 Runtime if it is missing. Internet access is required for that step. |
+| Windows x86 or x64, portable | `AdbTool-<version>-windows-<arch>.exe` | Run the EXE directly on a system with the WebView2 Runtime. On a clean system, use the installer or install Microsoft's Evergreen Runtime first. |
 
 AdbTool uses ADB from your system `PATH` when available and falls back to its bundled copy. The status bar shows the active ADB version and source.
 
@@ -62,7 +63,17 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri build
 ```
 
-The macOS disk image is under `src-tauri/target/release/bundle/dmg/`. The Windows executable is under `src-tauri/target/release/adbtool.exe`.
+The macOS disk image is under `src-tauri/target/release/bundle/dmg/`.
+
+On Windows, use the MSVC x86 and x64 C++ build tools. Build both targets with these commands.
+
+```sh
+rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc
+npm run tauri build -- --target i686-pc-windows-msvc
+npm run tauri build -- --target x86_64-pc-windows-msvc
+```
+
+Each target writes the portable `adbtool.exe` to `src-tauri/target/<target>/release/` and the installer to its `bundle/nsis/` subdirectory. The loader included in the portable application opens an installed WebView2 Runtime. [Microsoft WebView2 download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
 ## Third-party components
 

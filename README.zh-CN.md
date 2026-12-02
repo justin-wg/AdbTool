@@ -31,7 +31,8 @@
 | 平台 | 发布包 | 使用方式 |
 | --- | --- | --- |
 | macOS 13.3 及以上，Apple 芯片 | `AdbTool-<version>-macos-arm64.dmg` | 打开磁盘映像，将应用拖到「应用程序」。 |
-| Windows x64 | `AdbTool-<version>-windows-x64.exe` | 双击运行单文件便携版。需要 Microsoft Edge WebView2 运行时。 |
+| Windows x86、x64 安装版 | `AdbTool-<version>-windows-<arch>-setup.exe` | 按 Windows 位数选择安装包。如果缺少 WebView2 Runtime，安装器会联网下载并安装。 |
+| Windows x86、x64 单文件便携版 | `AdbTool-<version>-windows-<arch>.exe` | 已有 WebView2 Runtime 时直接运行。缺少时可使用安装版，或先安装微软 Evergreen Runtime。 |
 
 AdbTool 启动时优先查找系统 `PATH` 中的 ADB，找不到时使用内置版本。状态栏可查看当前 ADB 的版本和来源。
 
@@ -60,7 +61,17 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri build
 ```
 
-macOS 磁盘映像生成在 `src-tauri/target/release/bundle/dmg/`，Windows 可执行文件生成在 `src-tauri/target/release/adbtool.exe`。
+macOS 磁盘映像生成在 `src-tauri/target/release/bundle/dmg/`。
+
+在 Windows 上准备 MSVC 的 x86 和 x64 C++ 构建工具后，可分别构建两种架构。
+
+```sh
+rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc
+npm run tauri build -- --target i686-pc-windows-msvc
+npm run tauri build -- --target x86_64-pc-windows-msvc
+```
+
+单文件 `adbtool.exe` 生成在 `src-tauri/target/<target>/release/`，安装程序生成在该目录的 `bundle/nsis/` 子目录。单文件内置的 Loader 用于加载系统已有的 WebView2 Runtime。[微软 WebView2 下载页](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
 ## 第三方组件
 

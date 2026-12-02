@@ -1,5 +1,10 @@
 {
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": ["nsis"],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": { "languages": ["English", "SimpChinese"] }
+    }
   }
 }
