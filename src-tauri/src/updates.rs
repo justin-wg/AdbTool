@@ -50,31 +50,35 @@ fn select_release(
     if version.cmp_precedence(current) != Ordering::Greater {
         return Ok(None);
     }
-    let names = match (os, arch) {
-        ("macos", "aarch64") => vec![format!("AdbTool-{version}-macos-arm64.dmg")],
-        ("macos", "x86_64") => vec![format!("AdbTool-{version}-macos-x64.dmg")],
+    let packages = match (os, arch) {
+        ("macos", "aarch64") => vec![vec![format!("AdbTool-{version}-macos-arm64.dmg")]],
+        ("macos", "x86_64") => vec![vec![format!("AdbTool-{version}-macos-x64.dmg")]],
         ("windows", arch @ ("x86" | "x86_64")) => {
             let suffix = if arch == "x86" { "x86" } else { "x64" };
             let base = format!("AdbTool-{version}-windows-{suffix}");
-            vec![format!("{base}.exe"), format!("{base}-setup.exe")]
+            vec![
+                vec![format!("{base}-portable.exe"), format!("{base}.exe")],
+                vec![format!("{base}-setup.exe")],
+            ]
         }
         _ => Vec::new(),
     };
-    let assets: Vec<_> = names
+    let assets: Vec<_> = packages
         .iter()
-        .filter_map(|name| {
-            release
-                .assets
+        .filter_map(|names| {
+            names
                 .iter()
-                .find(|a| {
-                    &a.name == name
-                        && a.size > 0
-                        && a.digest
-                            .as_deref()
-                            .and_then(|s| s.strip_prefix("sha256:"))
-                            .is_some_and(|hex| {
-                                hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                            })
+                .find_map(|name| {
+                    release.assets.iter().find(|a| {
+                        &a.name == name
+                            && a.size > 0
+                            && a.digest
+                                .as_deref()
+                                .and_then(|s| s.strip_prefix("sha256:"))
+                                .is_some_and(|hex| {
+                                    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                                })
+                    })
                 })
                 .cloned()
         })
@@ -308,6 +312,26 @@ mod tests {
         let mut invalid = release();
         invalid.assets[1].digest = None;
         assert!(select_release(invalid, &old, "windows", "x86").is_err());
+    }
+    #[test]
+    fn portable_download_prefers_the_new_name_and_shows_one_choice_per_format() {
+        for (arch, suffix) in [("x86", "x86"), ("x86_64", "x64")] {
+            let base = format!("AdbTool-0.10.0-windows-{suffix}");
+            let portable = format!("{base}-portable.exe");
+            let setup = format!("{base}-setup.exe");
+            for include_legacy in [true, false] {
+                let mut r = release();
+                r.assets = vec![asset(&setup), asset(&portable)];
+                if include_legacy {
+                    r.assets.insert(0, asset(&format!("{base}.exe")));
+                }
+                let offer = select_release(r, &Version::new(0, 9, 0), "windows", arch)
+                    .unwrap()
+                    .unwrap();
+                let names: Vec<_> = offer.assets.iter().map(|a| a.name.as_str()).collect();
+                assert_eq!(names, [portable.as_str(), setup.as_str()]);
+            }
+        }
     }
     #[test]
     fn rejects_short_or_corrupt_downloads() {

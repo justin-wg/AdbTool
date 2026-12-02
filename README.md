@@ -10,7 +10,24 @@
 
 <p align="center"><a href="https://github.com/justin-wg/AdbTool/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/justin-wg/AdbTool?style=flat-square"></a> <a href="https://github.com/justin-wg/AdbTool/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/justin-wg/AdbTool/total?style=flat-square"></a></p>
 
-<p align="center"><a href="#features">Features</a> · <a href="#download">Download</a> · <a href="#connect-a-device">Connect a device</a> · <a href="#build-from-source">Build from source</a></p>
+<p align="center"><a href="#screenshots">Screenshots</a> · <a href="#features">Features</a> · <a href="#download">Download</a> · <a href="#connect-a-device">Connect a device</a> · <a href="#build-from-source">Build from source</a></p>
+
+## Why I built AdbTool
+
+When I used Escrcpy, I had a little ritual with the row of buttons beneath the device screen. Back and Home were old friends. For the less familiar ones, I’d park the mouse and let the tooltip introduce us. I appreciate how much Escrcpy puts within reach. Using it and a few similar tools helped me figure out where my own hands expected things to be, so I built AdbTool around those habits.
+
+I write software for a living, so “while I’m here, let me check one more thing” is how AdbTool ended up with a service browser and an APK manifest viewer. You might only ever use two or three of the tools here. I hope those few feel right at home.
+
+## Screenshots
+
+The device overview puts battery level, free storage, memory, and network addresses on one screen. These screenshots show the Simplified Chinese interface with sample device data. Select an image to see it at full size.
+
+[![Device overview for a sample Pixel 8 connected over USB, with a second device connected over Wi-Fi](./docs/screenshots/overview.png)](./docs/screenshots/overview.png)
+
+| File manager | Mirroring quality | Command reference |
+| --- | --- | --- |
+| [![Folder grid with the Download folder’s context menu open](./docs/screenshots/files.png)](./docs/screenshots/files.png) | [![Mirroring settings with resolution, bitrate, and frame rate controls](./docs/screenshots/mirror-quality.png)](./docs/screenshots/mirror-quality.png) | [![Dark-themed command reference with a dumpsys battery example and parameter descriptions](./docs/screenshots/commands.png)](./docs/screenshots/commands.png) |
+| Right-click a folder to upload to it or download it as a TAR archive. | Pick a preset for a slow connection, or tune each setting yourself. | Look up a command’s arguments and copy an example for the selected device. |
 
 ## Features
 
@@ -32,7 +49,7 @@ Get the current builds from [GitHub Releases](https://github.com/justin-wg/AdbTo
 | --- | --- | --- |
 | macOS 13.3 or later, Apple Silicon | `AdbTool-<version>-macos-arm64.dmg` | Open the disk image and drag the app into Applications. |
 | Windows x86 or x64, installer | `AdbTool-<version>-windows-<arch>-setup.exe` | Choose your Windows architecture. Setup downloads and installs the Microsoft Edge WebView2 Runtime if it is missing. Internet access is required for that step. |
-| Windows x86 or x64, portable | `AdbTool-<version>-windows-<arch>.exe` | Run the EXE directly on a system with the WebView2 Runtime. On a clean system, use the installer or install Microsoft's Evergreen Runtime first. |
+| Windows x86 or x64, portable | `AdbTool-<version>-windows-<arch>-portable.exe` | Run the EXE directly on a system with the WebView2 Runtime. On a clean system, use the installer or install Microsoft's Evergreen Runtime first. |
 
 AdbTool uses ADB from your system `PATH` when available and falls back to its bundled copy. The status bar shows the active ADB version and source.
 
@@ -77,7 +94,7 @@ npm run tauri build -- --target x86_64-pc-windows-msvc
 
 Each target writes the portable `adbtool.exe` to `src-tauri/target/<target>/release/` and the installer to its `bundle/nsis/` subdirectory. The loader included in the portable application opens an installed WebView2 Runtime. [Microsoft WebView2 download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
-For app updates, publish a stable GitHub Release tagged `vX.Y.Z`. Upload the files using the names in the download table, then publish the release as Latest. The app checks the size and SHA-256 digest reported by GitHub for each asset.
+For app updates, publish a stable GitHub Release tagged `vX.Y.Z`. Upload the files using the names in the download table, then publish the release as Latest. To serve the updater built into v0.1.26, also upload a copy of each portable EXE under its legacy name, `AdbTool-<version>-windows-<arch>.exe`. Newer updaters prefer the `-portable` name. The app checks the size and SHA-256 digest reported by GitHub for each asset.
 
 ## Third-party components
 

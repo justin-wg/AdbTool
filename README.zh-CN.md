@@ -10,7 +10,24 @@
 
 <p align="center"><a href="https://github.com/justin-wg/AdbTool/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/justin-wg/AdbTool?style=flat-square"></a> <a href="https://github.com/justin-wg/AdbTool/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/justin-wg/AdbTool/total?style=flat-square"></a></p>
 
-<p align="center"><a href="#功能">功能</a> · <a href="#下载">下载</a> · <a href="#连接设备">连接设备</a> · <a href="#源码构建">源码构建</a></p>
+<p align="center"><a href="#界面截图">界面截图</a> · <a href="#功能">功能</a> · <a href="#下载">下载</a> · <a href="#连接设备">连接设备</a> · <a href="#源码构建">源码构建</a></p>
+
+## 为什么做 AdbTool
+
+用 Escrcpy 时，我和设备画面底下那排按钮有个小仪式。返回、主页是老熟人，一眼就认得。碰到不常用的，我就把鼠标停一停，等它弹个提示，做个自我介绍。很感谢 Escrcpy 和其他同类工具，它们也让我慢慢摸清了自己的习惯。后来索性自己写了 AdbTool，把常用的操作放在我下意识会去找的地方。
+
+我平时写软件，经常连上设备就想着「来都来了，顺便看看这个吧」。于是，查系统服务、翻 APK 的 Manifest 这些功能，也陆续住进了工具箱。你也许只用得上其中两三个。希望那两三个，刚好用着顺手。
+
+## 界面截图
+
+连上设备，首页就能看到电量、剩余存储、可用内存和网络地址。以下截图使用示例设备数据，点击图片可查看原图。
+
+[![设备信息首页，当前选中通过 USB 连接的示例 Pixel 8，侧栏还有一台通过 Wi-Fi 连接的平板](./docs/screenshots/overview.png)](./docs/screenshots/overview.png)
+
+| 文件管理 | 投屏画质 | 命令手册 |
+| --- | --- | --- |
+| [![文件夹图标视图，已展开 Download 文件夹的右键菜单](./docs/screenshots/files.png)](./docs/screenshots/files.png) | [![投屏画质设置，可调整分辨率上限、视频码率和帧率](./docs/screenshots/mirror-quality.png)](./docs/screenshots/mirror-quality.png) | [![深色主题的命令手册，显示 dumpsys battery 示例及参数说明](./docs/screenshots/commands.png)](./docs/screenshots/commands.png) |
+| 右键点文件夹，可以直接往里传文件，也可以把整个目录下载为 TAR 包。 | 网络慢时可一键选「弱网」，也可以单独调整每个参数。 | 忘了参数怎么写？选中命令，就能查用法、复制适用于当前设备的示例。 |
 
 ## 功能
 
@@ -32,7 +49,7 @@
 | --- | --- | --- |
 | macOS 13.3 及以上，Apple 芯片 | `AdbTool-<version>-macos-arm64.dmg` | 打开磁盘映像，将应用拖到「应用程序」。 |
 | Windows x86、x64 安装版 | `AdbTool-<version>-windows-<arch>-setup.exe` | 按 Windows 位数选择安装包。如果缺少 WebView2 Runtime，安装器会联网下载并安装。 |
-| Windows x86、x64 单文件便携版 | `AdbTool-<version>-windows-<arch>.exe` | 已有 WebView2 Runtime 时直接运行。缺少时可使用安装版，或先安装微软 Evergreen Runtime。 |
+| Windows x86、x64 单文件便携版 | `AdbTool-<version>-windows-<arch>-portable.exe` | 已有 WebView2 Runtime 时直接运行。缺少时可使用安装版，或先安装微软 Evergreen Runtime。 |
 
 AdbTool 启动时优先查找系统 `PATH` 中的 ADB，找不到时使用内置版本。状态栏可查看当前 ADB 的版本和来源。
 
@@ -75,7 +92,7 @@ npm run tauri build -- --target x86_64-pc-windows-msvc
 
 单文件 `adbtool.exe` 生成在 `src-tauri/target/<target>/release/`，安装程序生成在该目录的 `bundle/nsis/` 子目录。单文件内置的 Loader 用于加载系统已有的 WebView2 Runtime。[微软 WebView2 下载页](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
-发布更新时，以 `vX.Y.Z` 为标签创建正式 Release，按下载表中的文件名上传各平台发布包，再将其发布为 Latest。应用使用 GitHub 提供的附件大小和 SHA-256 摘要校验下载。
+发布更新时，以 `vX.Y.Z` 为标签创建正式 Release，按下载表中的文件名上传各平台发布包，再将其发布为 Latest。为支持 v0.1.26 内置的更新器，请同时提供便携版的旧名副本 `AdbTool-<version>-windows-<arch>.exe`。新版更新器优先显示带 `-portable` 的文件。应用使用 GitHub 提供的附件大小和 SHA-256 摘要校验下载。
 
 ## 第三方组件
 
