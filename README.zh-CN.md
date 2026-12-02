@@ -1,0 +1,68 @@
+<p align="center">
+  <img src="./src-tauri/icons/icon.png" width="88" alt="ADB 工具集图标">
+</p>
+
+<h1 align="center">AdbTool · ADB 工具集</h1>
+
+<p align="center">面向 Windows 和 macOS 的桌面 ADB 工具集。连接 Android 设备，投屏控制、预览 APK、管理应用和传输文件。</p>
+
+<p align="center"><a href="./README.md">English</a> · <strong>简体中文</strong></p>
+
+<p align="center"><a href="https://github.com/justin-wg/AdbTool/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/justin-wg/AdbTool?style=flat-square"></a> <a href="https://github.com/justin-wg/AdbTool/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/justin-wg/AdbTool/total?style=flat-square"></a></p>
+
+<p align="center"><a href="#功能">功能</a> · <a href="#下载">下载</a> · <a href="#连接设备">连接设备</a> · <a href="#源码构建">源码构建</a></p>
+
+## 功能
+
+- **USB 和 Wi-Fi 多设备管理。** 自动发现局域网中开启无线调试的设备，支持配对码配对，也可输入 IP 和端口直接连接。保留连接记录，可为设备设置备注名。
+- **设备概览。** 查看 Android 版本、硬件、电池、屏幕、网络地址，以及存储和内存的总量及可用量。支持导出 JSON，并可在设备授权时通过 `su` 查询更多信息。
+- **应用管理。** 查看设备上的应用名称、图标、包名、版本和可读取的空间占用。支持启动应用、导出 APK、清除应用数据，以及保留数据或清除数据卸载。符合条件的系统应用可停用或重新启用。
+- **APK 安装前预览。** 拖入或选择 APK 后，查看名称、包名、版本、SDK 要求、支持的 ABI、SHA-256 及解码后的 Manifest。可展开权限、应用组件等信息，确认后再安装。
+- **文件管理和存储分析。** 在列表、详情和图标视图中浏览设备文件，通过右键菜单上传、下载、重命名、删除或新建文件夹。按应用和目录分析空间占用。
+- **实时投屏和控制。** 用鼠标键盘操作 Android，支持截图、返回、主页、电源和音量等操作。可按网络状况调整分辨率、码率和帧率。镜像可按屏幕比例弹出，鼠标移到窗口边缘时显示工具栏。兼容设备上的应用可在独立窗口运行，设备工具栏也提供关机和重启操作。
+- **ADB 命令手册。** 查看命令用途、参数说明和可复制示例。根据已连接设备的 Android 版本、工具和权限检查可用性。
+- **Android 服务。** 查看已声明的服务及运行状态，区分正在运行的前台与后台服务。Android 权限允许时可启动或停止服务。
+- **多种主题。** 支持跟随系统、浅色和深色模式，并可切换主题色。
+
+## 下载
+
+在 [GitHub Releases](https://github.com/justin-wg/AdbTool/releases/latest) 下载当前版本。
+
+| 平台 | 发布包 | 使用方式 |
+| --- | --- | --- |
+| macOS 13.3 及以上，Apple 芯片 | `AdbTool-<version>-macos-arm64.dmg` | 打开磁盘映像，将应用拖到「应用程序」。 |
+| Windows x64 | `AdbTool-<version>-windows-x64.exe` | 双击运行单文件便携版。需要 Microsoft Edge WebView2 运行时。 |
+
+AdbTool 启动时优先查找系统 `PATH` 中的 ADB，找不到时使用内置版本。状态栏可查看当前 ADB 的版本和来源。
+
+## 连接设备
+
+1. 在 Android 设备上打开开发者选项，启用 USB 调试或无线调试。
+2. USB 连接后，在设备上确认调试授权。Wi-Fi 可通过「连接设备 → 局域网发现」查找设备，也可直接填写地址。直连省略端口时使用 `5555`。手动配对时填写 Android 配对弹窗中显示的配对端口。
+3. 选择设备查看概览。应用私有存储、服务控制和应用独立窗口等功能取决于 Android 版本、设备支持和已授予的权限。
+
+## 源码构建
+
+使用 Node.js 22.18 或更高版本及当前稳定版 Rust。macOS 需要安装 Xcode Command Line Tools，Windows 需要 MSVC C++ 构建工具和 WebView2 运行时。[Tauri 环境要求](https://v2.tauri.app/start/prerequisites/)
+
+```sh
+npm ci
+npm run prepare:adb
+npm run prepare:scrcpy
+npm run tauri dev
+```
+
+执行测试并构建当前平台的发布包：
+
+```sh
+npm test
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run tauri build
+```
+
+macOS 磁盘映像生成在 `src-tauri/target/release/bundle/dmg/`，Windows 可执行文件生成在 `src-tauri/target/release/adbtool.exe`。
+
+## 第三方组件
+
+- **投屏**使用 scrcpy 3.3.3 和 Tango ADB。仓库附有 scrcpy 的许可证。[scrcpy v3.3.3](https://github.com/Genymobile/scrcpy/releases/tag/v3.3.3) · [许可证](./public/vendor/LICENSE-scrcpy.txt) · [Tango](https://tangoadb.dev/scrcpy/)
+- **内置 ADB**来自 Android SDK Platform-Tools。构建脚本按平台下载并校验归档文件，同时保留第三方声明。[Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ADB 工具集</title>
+    <style>
+      #startup {
+        min-height: 100vh;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 14px;
+        background: #f4f7f5;
+        color: #51675d;
+        font: 14px/1.45 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      body { margin: 0; }
+      #startup::before {
+        content: "";
+        width: 30px;
+        height: 30px;
+        border: 3px solid #d5e5de;
+        border-top-color: #08674d;
+        border-radius: 50%;
+        animation: startup-spin 850ms linear infinite;
+      }
+      @keyframes startup-spin { to { transform: rotate(360deg); } }
+      @media (prefers-color-scheme: dark) {
+        #startup { background: #151a21; color: #abb9c9; }
+        #startup::before { border-color: #354150; border-top-color: #8fe6ba; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #startup::before { animation: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"><div id="startup" role="status">正在加载界面…</div></div>
+    <script src="/startup.js"></script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

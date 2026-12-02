@@ -1,0 +1,70 @@
+<p align="center">
+  <img src="./src-tauri/icons/icon.png" width="88" alt="AdbTool icon">
+</p>
+
+<h1 align="center">AdbTool</h1>
+
+<p align="center">A desktop ADB toolkit for Windows and macOS. Connect Android devices, mirror and control screens, inspect APKs, and transfer files.</p>
+
+<p align="center"><strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a></p>
+
+<p align="center"><a href="https://github.com/justin-wg/AdbTool/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/justin-wg/AdbTool?style=flat-square"></a> <a href="https://github.com/justin-wg/AdbTool/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/justin-wg/AdbTool/total?style=flat-square"></a></p>
+
+<p align="center"><a href="#features">Features</a> · <a href="#download">Download</a> · <a href="#connect-a-device">Connect a device</a> · <a href="#build-from-source">Build from source</a></p>
+
+## Features
+
+- **Multiple devices over USB or Wi-Fi.** Discover wireless debugging devices on the local network, pair with a code, or connect directly by IP and port. Keep connection history and set a name for each device.
+- **Device overview.** See Android and hardware details, battery and display information, network addresses, and total and available storage and memory. Export device information as JSON. Queries use available ADB permissions, with optional `su` on devices that grant it.
+- **App management.** See installed app names, icons, package IDs, versions, and storage usage when available. Launch apps, export APKs, clear app data, or uninstall with the option to retain data. Enable or disable eligible system apps.
+- **APK preview before installation.** Drop or select an APK to review its name, package ID, version, SDK levels, supported ABIs, SHA-256, and decoded manifest. Inspect permissions and Android components before confirming installation.
+- **Files and storage analysis.** Browse device files in list, detail, or icon views. Upload, download, rename, delete, and create folders from context menus. See which apps and directories use the most storage.
+- **Live mirroring and control.** Use your mouse and keyboard, take screenshots, and send Android navigation, power, and volume controls. Adjust resolution, bitrate, and frame rate for your connection. Pop the mirror out into a window sized to the screen's aspect ratio, with controls that appear at the edges. Open eligible apps in separate virtual-display windows. Reboot or shut down from the device toolbar where supported.
+- **ADB command reference.** Browse command syntax, parameter explanations, and copyable examples. Availability checks reflect the connected device's Android version, tools, and permissions.
+- **Android services.** Browse declared services and see which are running in the foreground or background. Start or stop individual services where Android permits it.
+- **Themes.** Follow the system appearance or choose light or dark mode and a color accent.
+
+## Download
+
+Get the current builds from [GitHub Releases](https://github.com/justin-wg/AdbTool/releases/latest).
+
+| Platform | Package | How to run |
+| --- | --- | --- |
+| macOS 13.3 or later, Apple Silicon | `AdbTool-<version>-macos-arm64.dmg` | Open the disk image and drag the app into Applications. |
+| Windows x64 | `AdbTool-<version>-windows-x64.exe` | Run the portable executable directly. Microsoft Edge WebView2 Runtime is required. |
+
+AdbTool uses ADB from your system `PATH` when available and falls back to its bundled copy. The status bar shows the active ADB version and source.
+
+## Connect a device
+
+1. Enable developer options and USB debugging or wireless debugging on the Android device.
+2. For USB, plug in the device and accept the debugging prompt. For Wi-Fi, use **Connect device → LAN discovery** to find devices, or enter an address directly. Direct connections use port `5555` if you omit the port. Use the separate port shown on Android's pairing screen when pairing manually.
+3. Select the device to open its overview. Features such as private app storage, service controls, and virtual displays depend on Android version, device support, and granted permissions.
+
+The desktop interface is currently in Simplified Chinese.
+
+## Build from source
+
+Use Node.js 22.18 or later and a current stable Rust toolchain. Install Xcode Command Line Tools on macOS, or the MSVC C++ build tools and WebView2 Runtime on Windows. See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+```sh
+npm ci
+npm run prepare:adb
+npm run prepare:scrcpy
+npm run tauri dev
+```
+
+To check the code and build a release for the host platform:
+
+```sh
+npm test
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run tauri build
+```
+
+The macOS disk image is under `src-tauri/target/release/bundle/dmg/`. The Windows executable is under `src-tauri/target/release/adbtool.exe`.
+
+## Third-party components
+
+- **Screen mirroring** uses scrcpy 3.3.3 and Tango ADB. The scrcpy license is included in the repository. [scrcpy v3.3.3](https://github.com/Genymobile/scrcpy/releases/tag/v3.3.3) · [License](./public/vendor/LICENSE-scrcpy.txt) · [Tango](https://tangoadb.dev/scrcpy/)
+- **Bundled ADB** comes from Android SDK Platform-Tools. The build script downloads the platform-specific copy, verifies the archive checksum, and keeps its third-party notices. [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)

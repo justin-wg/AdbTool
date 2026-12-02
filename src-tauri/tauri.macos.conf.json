@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "resources": { "adb-runtime/macos/": "platform-tools/" },
+    "macOS": { "signingIdentity": "-" }
+  }
+}

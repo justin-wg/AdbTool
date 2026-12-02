@@ -1,0 +1,557 @@
+use std::{
+    env,
+    ffi::OsStr,
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+    sync::{OnceLock, RwLock},
+    time::Duration,
+};
+#[cfg(not(windows))]
+use tauri::path::BaseDirectory;
+use tauri::{App, Manager};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    process::Command,
+    sync::Mutex,
+    task::JoinSet,
+    time::timeout,
+};
+
+pub const DEFAULT_PORT: u16 = 5037;
+const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const ADB_EXE: &str = if cfg!(windows) { "adb.exe" } else { "adb" };
+static EXECUTABLE: OnceLock<(PathBuf, bool)> = OnceLock::new();
+static SERVICES: RwLock<Vec<u16>> = RwLock::new(Vec::new());
+static DISCOVERY: Mutex<()> = Mutex::const_new(());
+#[cfg(target_os = "macos")]
+static UPGRADE_CHECKED: OnceLock<()> = OnceLock::new();
+
+pub fn setup(app: &App) -> tauri::Result<()> {
+    if let Some(path) = env::var_os("PATH").as_deref().and_then(adb_in_path) {
+        let _ = EXECUTABLE.set((path, true));
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let path = {
+        let cache = app
+            .path()
+            .app_local_data_dir()?
+            .join("platform-tools")
+            .join(env!("CARGO_PKG_VERSION"));
+        unpack_windows_adb(&cache)?
+    };
+    #[cfg(not(windows))]
+    let path = {
+        let installed = app
+            .path()
+            .resolve(format!("platform-tools/{ADB_EXE}"), BaseDirectory::Resource)?;
+        if cfg!(debug_assertions) && !installed.is_file() {
+            development_path()
+        } else {
+            installed
+        }
+    };
+    let _ = EXECUTABLE.set((path, false));
+    Ok(())
+}
+
+fn adb_in_path(path: &OsStr) -> Option<PathBuf> {
+    env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(ADB_EXE))
+        .find(|candidate| {
+            let Ok(metadata) = candidate.metadata() else {
+                return false;
+            };
+            if !metadata.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            true
+        })
+}
+
+#[cfg(any(windows, test))]
+fn unpack_windows_adb(directory: &Path) -> std::io::Result<PathBuf> {
+    use std::{fs, io::Write};
+
+    const FILES: [(&str, &[u8]); 4] = [
+        (
+            "AdbWinApi.dll",
+            include_bytes!("../adb-runtime/windows/AdbWinApi.dll"),
+        ),
+        (
+            "AdbWinUsbApi.dll",
+            include_bytes!("../adb-runtime/windows/AdbWinUsbApi.dll"),
+        ),
+        (
+            "NOTICE.txt",
+            include_bytes!("../adb-runtime/windows/NOTICE.txt"),
+        ),
+        ("adb.exe", include_bytes!("../adb-runtime/windows/adb.exe")),
+    ];
+    fs::create_dir_all(directory)?;
+    for (name, bytes) in FILES {
+        let destination = directory.join(name);
+        if fs::read(&destination).is_ok_and(|existing| existing == bytes) {
+            continue;
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+        staged.write_all(bytes)?;
+        if let Err(error) = staged.persist(&destination) {
+            // Another instance may already have unpacked and opened the executable.
+            if !fs::read(&destination).is_ok_and(|existing| existing == bytes) {
+                return Err(error.error);
+            }
+        }
+    }
+    Ok(directory.join("adb.exe"))
+}
+
+fn development_path() -> PathBuf {
+    let platform = if cfg!(windows) { "windows" } else { "macos" };
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("adb-runtime")
+        .join(platform)
+        .join(ADB_EXE)
+}
+
+pub fn executable() -> PathBuf {
+    EXECUTABLE
+        .get()
+        .map(|(path, _)| path.clone())
+        .unwrap_or_else(development_path)
+}
+
+pub fn uses_system_adb() -> bool {
+    EXECUTABLE.get().is_some_and(|(_, system)| *system)
+}
+
+pub struct ClientVersion {
+    pub label: String,
+    wire: u16,
+}
+
+fn parse_client_version(text: &str) -> Option<ClientVersion> {
+    let version = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Android Debug Bridge version "))?;
+    let wire = version.trim().rsplit_once('.')?.1.parse().ok()?;
+    let label = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Version "))
+        .unwrap_or(version)
+        .trim()
+        .to_owned();
+    Some(ClientVersion { label, wire })
+}
+
+pub async fn client_version() -> Result<&'static ClientVersion, String> {
+    static VERSION: tokio::sync::OnceCell<ClientVersion> = tokio::sync::OnceCell::const_new();
+    VERSION
+        .get_or_try_init(|| async {
+            let mut process = crate::adb::client_command();
+            process.arg("version");
+            let text = crate::adb::output(process, Duration::from_secs(5))
+                .await?
+                .checked()?;
+            parse_client_version(&text).ok_or_else(|| "ADB 未返回有效的版本信息".to_owned())
+        })
+        .await
+}
+
+pub fn preferred_port() -> u16 {
+    SERVICES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .first()
+        .copied()
+        .unwrap_or(DEFAULT_PORT)
+}
+
+pub fn port_is_discovered(port: u16) -> bool {
+    SERVICES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&port)
+}
+
+pub async fn mdns_services() -> Result<Vec<(u16, String)>, String> {
+    let mut ports = SERVICES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if ports.is_empty() {
+        ports = discover()
+            .await?
+            .into_iter()
+            .map(|(port, _)| port)
+            .collect();
+    }
+    let mut lists = Vec::new();
+    for port in ports {
+        if let Some(text) = request(port, "host:mdns:services").await {
+            lists.push((port, text));
+        }
+    }
+    if lists.is_empty() {
+        return Err("无法读取 ADB 的局域网发现列表。可尝试刷新，或使用 IP 直连。".into());
+    }
+    Ok(lists)
+}
+
+async fn request(port: u16, service: &'static str) -> Option<String> {
+    timeout(PROBE_TIMEOUT, async move {
+        let mut socket = TcpStream::connect((LOCAL, port)).await.ok()?;
+        socket
+            .write_all(format!("{:04x}{service}", service.len()).as_bytes())
+            .await
+            .ok()?;
+        let mut header = [0u8; 4];
+        socket.read_exact(&mut header).await.ok()?;
+        if &header != b"OKAY" {
+            return None;
+        }
+        socket.read_exact(&mut header).await.ok()?;
+        let length = u16::from_str_radix(std::str::from_utf8(&header).ok()?, 16).ok()?;
+        let mut payload = vec![0; usize::from(length)];
+        socket.read_exact(&mut payload).await.ok()?;
+        String::from_utf8(payload).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub async fn compatible(port: u16) -> bool {
+    let Ok(version) = client_version().await else {
+        return false;
+    };
+    request(port, "host:version")
+        .await
+        .and_then(|version| u16::from_str_radix(version.trim(), 16).ok())
+        == Some(version.wire)
+}
+
+async fn command_text(program: PathBuf, args: &[&str]) -> String {
+    let mut command = Command::new(program);
+    command.args(args).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    timeout(Duration::from_secs(2), command.output())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|result| String::from_utf8_lossy(&result.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+async fn listener_ports() -> Vec<u16> {
+    command_text(
+        "/usr/sbin/lsof".into(),
+        &["-nP", "-a", "-c", "adb", "-iTCP", "-sTCP:LISTEN", "-Fn"],
+    )
+    .await
+    .lines()
+    .filter_map(|line| line.strip_prefix('n')?.rsplit_once(':')?.1.parse().ok())
+    .collect()
+}
+
+#[cfg(windows)]
+async fn listener_ports() -> Vec<u16> {
+    let system = env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32");
+    let (tasklist, netstat) = tokio::join!(
+        command_text(
+            system.join("tasklist.exe"),
+            &["/FI", "IMAGENAME eq adb.exe", "/FO", "CSV", "/NH"]
+        ),
+        command_text(system.join("netstat.exe"), &["-a", "-n", "-o", "-p", "TCP"]),
+    );
+    parse_windows_listeners(&tasklist, &netstat)
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_listeners(tasklist: &str, netstat: &str) -> Vec<u16> {
+    let pids: Vec<u32> = tasklist
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.trim().split(',');
+            if !columns
+                .next()?
+                .trim_matches('"')
+                .eq_ignore_ascii_case("adb.exe")
+            {
+                return None;
+            }
+            columns.next()?.trim_matches('"').parse().ok()
+        })
+        .collect();
+    netstat
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            if columns.next()? != "TCP" {
+                return None;
+            }
+            let local = columns.next()?;
+            let remote = columns.next()?;
+            let pid: u32 = columns.last()?.parse().ok()?;
+            if remote != "0.0.0.0:0" || !pids.contains(&pid) {
+                return None;
+            }
+            let (address, port) = local.rsplit_once(':')?;
+            matches!(address, "127.0.0.1" | "0.0.0.0")
+                .then(|| port.parse().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+async fn start_server() -> Result<(u16, String), String> {
+    let port = TcpListener::bind((LOCAL, DEFAULT_PORT))
+        .or_else(|_| TcpListener::bind((LOCAL, 0)))
+        .and_then(|listener| listener.local_addr())
+        .map_err(|error| format!("无法为 ADB 分配本机端口（{error}）"))?
+        .port();
+    let mut command = crate::adb::client_command();
+    // ADB treats a literal 127.0.0.1 in -L as remote. With only a port it binds loopback by default.
+    command.args(["-L", &format!("tcp:{port}"), "start-server"]);
+    crate::adb::output(command, Duration::from_secs(12))
+        .await?
+        .checked()?;
+    let devices = request(port, "host:devices-l")
+        .await
+        .ok_or("ADB 已启动，但读取设备列表失败")?;
+    Ok((port, devices))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_old_bundled_server(status: &str, executable: &Path) -> bool {
+    use std::fmt::Write;
+
+    if !status.lines().any(|line| line == "version: \"37.0.1\"") {
+        return false;
+    }
+    // server-status uses protobuf text format, including octal escapes for non-ASCII paths.
+    let mut expected = "executable_absolute_path: \"".to_owned();
+    for &byte in executable.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'"' | b'\\' => {
+                expected.push('\\');
+                expected.push(byte.into());
+            }
+            b'\n' => expected.push_str("\\n"),
+            b'\r' => expected.push_str("\\r"),
+            b'\t' => expected.push_str("\\t"),
+            b' '..=b'~' => expected.push(byte.into()),
+            _ => {
+                let _ = write!(expected, "\\{byte:03o}");
+            }
+        }
+    }
+    expected.push('"');
+    status.lines().any(|line| line == expected)
+}
+
+#[cfg(target_os = "macos")]
+async fn retire_old_bundled_server(servers: &[(u16, String)]) -> Option<u16> {
+    let executable = executable().canonicalize().ok()?;
+    for &(port, _) in servers {
+        let command = |action| {
+            let mut process = crate::adb::client_command();
+            process.args(["-H", "127.0.0.1", "-P", &port.to_string(), action]);
+            process
+        };
+        let status = crate::adb::output(command("server-status"), PROBE_TIMEOUT).await;
+        if !status.is_ok_and(|status| status.ok && is_old_bundled_server(&status.text, &executable))
+        {
+            continue;
+        }
+        if crate::adb::output(command("kill-server"), PROBE_TIMEOUT)
+            .await
+            .is_ok_and(|result| result.ok)
+        {
+            return Some(port);
+        }
+    }
+    None
+}
+
+pub async fn discover() -> Result<Vec<(u16, String)>, String> {
+    let _guard = DISCOVERY.lock().await;
+    let mut ports = listener_ports().await;
+    ports.extend([DEFAULT_PORT, preferred_port()]);
+    if let Ok(port) = env::var("ANDROID_ADB_SERVER_PORT")
+        .unwrap_or_default()
+        .parse::<u16>()
+    {
+        if port != 0 {
+            ports.push(port);
+        }
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    let mut probes = JoinSet::new();
+    for port in ports {
+        probes.spawn(async move {
+            if !compatible(port).await {
+                return None;
+            }
+            Some((port, request(port, "host:devices-l").await?))
+        });
+    }
+    let mut servers = Vec::new();
+    while let Some(result) = probes.join_next().await {
+        if let Ok(Some(server)) = result {
+            servers.push(server);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let replaced = if !uses_system_adb() && !servers.is_empty() && UPGRADE_CHECKED.set(()).is_ok() {
+        retire_old_bundled_server(&servers)
+            .await
+            .inspect(|old_port| {
+                servers.retain(|(port, _)| port != old_port);
+            })
+            .is_some()
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "macos"))]
+    let replaced = false;
+    if replaced || servers.is_empty() {
+        match start_server().await {
+            Ok(server) => servers.push(server),
+            Err(error) if servers.is_empty() => return Err(error),
+            Err(_) => {}
+        }
+    }
+    servers
+        .sort_by_key(|(port, devices)| (devices.trim().is_empty(), *port != DEFAULT_PORT, *port));
+    *SERVICES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        servers.iter().map(|server| server.0).collect();
+    Ok(servers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_adb_uses_the_first_absolute_executable() {
+        let work = tempfile::tempdir().unwrap();
+        let missing = work.path().join("missing");
+        let invalid = work.path().join("not-a-file");
+        std::fs::create_dir_all(invalid.join(ADB_EXE)).unwrap();
+        let first = work.path().join("Android SDK 平台工具");
+        let second = work.path().join("other");
+        for directory in [&first, &second] {
+            std::fs::create_dir(directory).unwrap();
+            let program = directory.join(ADB_EXE);
+            std::fs::write(&program, b"fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let path = env::join_paths([
+            Path::new(""),
+            Path::new("relative"),
+            &missing,
+            &invalid,
+            &first,
+            &second,
+        ])
+        .unwrap();
+        assert_eq!(adb_in_path(&path), Some(first.join(ADB_EXE)));
+        let path = env::join_paths([&missing, &invalid]).unwrap();
+        assert!(adb_in_path(&path).is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(first.join(ADB_EXE), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            let path = env::join_paths([&first, &second]).unwrap();
+            assert_eq!(adb_in_path(&path), Some(second.join(ADB_EXE)));
+        }
+    }
+
+    #[test]
+    fn compatibility_reads_the_wire_version_from_the_selected_client() {
+        let current = parse_client_version(
+            "Android Debug Bridge version 1.0.41\r\nVersion 37.0.3-16887417\r\n",
+        )
+        .unwrap();
+        assert_eq!(current.wire, 41);
+        assert_eq!(current.label, "37.0.3-16887417");
+        let older = parse_client_version("Android Debug Bridge version 1.0.39\n").unwrap();
+        assert_eq!(older.wire, 39);
+        assert_eq!(older.label, "1.0.39");
+        assert!(parse_client_version("unrecognized output").is_none());
+    }
+
+    #[test]
+    fn restores_the_embedded_windows_runtime_in_an_empty_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let directory = cache.path().join("版本").join(env!("CARGO_PKG_VERSION"));
+        let path = unpack_windows_adb(&directory).unwrap();
+        assert_eq!(path, directory.join("adb.exe"));
+        let dll = directory.join("AdbWinUsbApi.dll");
+        std::fs::write(&dll, b"truncated").unwrap();
+        std::fs::remove_file(directory.join("NOTICE.txt")).unwrap();
+        assert_eq!(unpack_windows_adb(&directory).unwrap(), path);
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            include_bytes!("../adb-runtime/windows/adb.exe")
+        );
+        assert_eq!(
+            std::fs::read(dll).unwrap(),
+            include_bytes!("../adb-runtime/windows/AdbWinUsbApi.dll")
+        );
+        assert!(directory.join("AdbWinApi.dll").is_file());
+        assert!(directory.join("NOTICE.txt").is_file());
+    }
+
+    #[test]
+    fn upgrade_only_retires_the_exact_older_bundled_executable() {
+        let path = Path::new("/Applications/ADB 工具集.app/Contents/Resources/platform-tools/adb");
+        let status = concat!(
+            "version: \"37.0.1\"\n",
+            "executable_absolute_path: \"/Applications/ADB \\345\\267\\245\\345\\205\\267\\351\\233\\206.app/Contents/Resources/platform-tools/adb\"\n",
+        );
+        assert!(is_old_bundled_server(status, path));
+        assert!(!is_old_bundled_server(
+            status,
+            Path::new("/usr/local/bin/adb")
+        ));
+        assert!(!is_old_bundled_server(
+            &status.replace("37.0.1", "37.0.3"),
+            path
+        ));
+        assert!(!is_old_bundled_server(
+            &status.replace("/Applications/", "/Users/Work/"),
+            path
+        ));
+    }
+
+    #[test]
+    fn windows_discovery_only_uses_local_listeners_owned_by_adb() {
+        let jobs = "\"adb.exe\",\"42\",\"Console\",\"1\",\"10,500 K\"\r\n\"tool.exe\",\"9\",\"Console\",\"1\",\"1 K\"";
+        let tcp = "TCP 127.0.0.1:5046 0.0.0.0:0 LISTENING 42\nTCP 0.0.0.0:5037 0.0.0.0:0 LISTENING 9\nTCP 127.0.0.1:49800 127.0.0.1:5046 ESTABLISHED 42\nTCP 192.168.1.9:5555 0.0.0.0:0 LISTENING 42";
+        assert_eq!(parse_windows_listeners(jobs, tcp), vec![5046]);
+    }
+}
