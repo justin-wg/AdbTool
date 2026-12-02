@@ -1,6 +1,6 @@
 [package]
 name = "adbtool"
-version = "0.1.25"
+version = "0.1.26"
 description = "ADB desktop toolkit"
 edition = "2021"
 license = "GPL-3.0-only"
@@ -10,6 +10,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 apk-info-axml = "=1.1.1"
+open = "5"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
+semver = "1"
+serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 tauri = { version = "2", features = [] }

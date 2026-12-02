@@ -36,6 +36,8 @@
 
 AdbTool 启动时优先查找系统 `PATH` 中的 ADB，找不到时使用内置版本。状态栏可查看当前 ADB 的版本和来源。
 
+从 v0.1.26 起，软件会在启动时检查 GitHub 的最新正式版。点击状态栏版本号可重新检查，或下载匹配当前平台的更新。Windows 可选择安装版或单文件版。下载通过 SHA-256 校验后保存到系统「下载」文件夹，检查或下载失败时会显示可点击的 Release 链接。v0.1.25 用户首次升级请从 [GitHub Releases](https://github.com/justin-wg/AdbTool/releases/latest) 下载。
+
 ## 连接设备
 
 1. 在 Android 设备上打开开发者选项，启用 USB 调试或无线调试。
@@ -72,6 +74,8 @@ npm run tauri build -- --target x86_64-pc-windows-msvc
 ```
 
 单文件 `adbtool.exe` 生成在 `src-tauri/target/<target>/release/`，安装程序生成在该目录的 `bundle/nsis/` 子目录。单文件内置的 Loader 用于加载系统已有的 WebView2 Runtime。[微软 WebView2 下载页](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+
+发布更新时，以 `vX.Y.Z` 为标签创建正式 Release，按下载表中的文件名上传各平台发布包，再将其发布为 Latest。应用使用 GitHub 提供的附件大小和 SHA-256 摘要校验下载。
 
 ## 第三方组件
 

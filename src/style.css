@@ -360,3 +360,13 @@ tr[data-selected="true"] { background: var(--selected); }
 .content > * { flex-shrink: 0; }
 
 .mirror-stage .dialog .button:not(.primary) { color: var(--ink); background: var(--panel); border-color: var(--line); }
+
+.update-entry { border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; }
+.update-entry:hover { text-decoration: underline; }
+.update-notice { position: fixed; z-index: 8; bottom: 40px; right: 12px; max-width: calc(100vw - 24px); padding: 14px 42px 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); box-shadow: 0 3px 16px #0002; }
+.update-notice .update-dismiss { position: absolute; right: 4px; top: 4px; padding: 4px; min-height: 26px; }
+.release-fallback { margin-top: 5px; font-size: 12px; }
+.release-fallback a { display: block; color: var(--accent); overflow-wrap: anywhere; user-select: text; }
+.update-path { overflow-wrap: anywhere; user-select: text; }
+.update-body progress { display: block; width: 100%; margin-top: 6px; accent-color: var(--accent); }
+.update-body .dialog-actions { flex-wrap: wrap; }

@@ -10,6 +10,7 @@ import { GuidePage } from "./guide-page";
 import { Mirror } from "./mirror";
 import { Services, type ServiceScan } from "./services";
 import { Appearance, Badge, Button, Empty, ErrorLine, Modal, useTheme } from "./ui";
+import { UpdatePanel } from "./update-panel";
 import "./style.css";
 
 const tabs = [
@@ -311,7 +312,7 @@ function App() {
         </div>
       </main>
     </div>
-    <footer className="app-foot"><span><i className={`status-dot ${online ? "online" : ""}`} />{online} 台在线{unauthorized > 0 && ` · ${unauthorized} 台待授权`}</span><span>{appVersion && `ADB 工具集 v${appVersion}`}</span><span title={adbPath || undefined}>{adbVersion && <CircleCheck size={13} />}{adbFromPath == null ? "ADB" : adbFromPath ? "系统 ADB" : "内置 ADB"}{adbVersion ? ` ${adbVersion} · 端口 ${device?.target.server_port ?? adbPort}` : ""}</span></footer>
+    <footer className="app-foot"><span><i className={`status-dot ${online ? "online" : ""}`} />{online} 台在线{unauthorized > 0 && ` · ${unauthorized} 台待授权`}</span><UpdatePanel version={appVersion} /><span title={adbPath || undefined}>{adbVersion && <CircleCheck size={13} />}{adbFromPath == null ? "ADB" : adbFromPath ? "系统 ADB" : "内置 ADB"}{adbVersion ? ` ${adbVersion} · 端口 ${device?.target.server_port ?? adbPort}` : ""}</span></footer>
     {connectOpen && <Connect devices={liveDevices} notify={toast.notify} refresh={() => void reloadDevices()} close={() => setConnectOpen(false)} />}
     {editing && <Modal title="设备名称备注" description={editing.serial} close={() => setEditing(undefined)}>
       <form className="dialog-body" onSubmit={(event) => {

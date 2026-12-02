@@ -36,6 +36,8 @@ Get the current builds from [GitHub Releases](https://github.com/justin-wg/AdbTo
 
 AdbTool uses ADB from your system `PATH` when available and falls back to its bundled copy. The status bar shows the active ADB version and source.
 
+Starting with v0.1.26, the app checks the latest stable GitHub Release on launch. Click the version in the status bar to check again or download an update for your platform. On Windows, choose the installer or portable executable. Downloads are saved in your Downloads folder after SHA-256 verification. If the check or download fails, the app displays a link to the release page. To upgrade from v0.1.25, download the first update from [GitHub Releases](https://github.com/justin-wg/AdbTool/releases/latest).
+
 ## Connect a device
 
 1. Enable developer options and USB debugging or wireless debugging on the Android device.
@@ -74,6 +76,8 @@ npm run tauri build -- --target x86_64-pc-windows-msvc
 ```
 
 Each target writes the portable `adbtool.exe` to `src-tauri/target/<target>/release/` and the installer to its `bundle/nsis/` subdirectory. The loader included in the portable application opens an installed WebView2 Runtime. [Microsoft WebView2 download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+
+For app updates, publish a stable GitHub Release tagged `vX.Y.Z`. Upload the files using the names in the download table, then publish the release as Latest. The app checks the size and SHA-256 digest reported by GitHub for each asset.
 
 ## Third-party components
 

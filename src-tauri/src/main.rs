@@ -6,6 +6,7 @@ mod apk;
 mod bridge;
 mod files;
 mod services;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -186,6 +187,7 @@ fn main() {
         })
         .manage(bridge::Sockets::default())
         .manage(apk::ApkInstallState::default())
+        .manage(updates::Updates::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window
@@ -234,6 +236,10 @@ fn main() {
             bridge::socket_close,
             services::list_services,
             services::manage_service,
+            updates::check_update,
+            updates::download_update,
+            updates::open_release_page,
+            updates::open_downloads,
             reveal_startup_window,
             open_mirror,
             close_mirror,
