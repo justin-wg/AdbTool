@@ -68,3 +68,7 @@ The macOS disk image is under `src-tauri/target/release/bundle/dmg/`. The Window
 
 - **Screen mirroring** uses scrcpy 3.3.3 and Tango ADB. The scrcpy license is included in the repository. [scrcpy v3.3.3](https://github.com/Genymobile/scrcpy/releases/tag/v3.3.3) · [License](./public/vendor/LICENSE-scrcpy.txt) · [Tango](https://tangoadb.dev/scrcpy/)
 - **Bundled ADB** comes from Android SDK Platform-Tools. The build script downloads the platform-specific copy, verifies the archive checksum, and keeps its third-party notices. [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
+
+## License
+
+AdbTool’s original source code is licensed under the GNU General Public License, version 3 only (SPDX `GPL-3.0-only`). Third-party components retain their own licenses. [Project license](./LICENSE) · [Third-party license review](./docs/third-party-licenses.md)

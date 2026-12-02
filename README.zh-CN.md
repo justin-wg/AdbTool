@@ -66,3 +66,7 @@ macOS 磁盘映像生成在 `src-tauri/target/release/bundle/dmg/`，Windows 可
 
 - **投屏**使用 scrcpy 3.3.3 和 Tango ADB。仓库附有 scrcpy 的许可证。[scrcpy v3.3.3](https://github.com/Genymobile/scrcpy/releases/tag/v3.3.3) · [许可证](./public/vendor/LICENSE-scrcpy.txt) · [Tango](https://tangoadb.dev/scrcpy/)
 - **内置 ADB**来自 Android SDK Platform-Tools。构建脚本按平台下载并校验归档文件，同时保留第三方声明。[Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
+
+## 许可证
+
+AdbTool 原创代码采用 GNU 通用公共许可证第 3 版（仅限此版本，SPDX 标识为 `GPL-3.0-only`）。第三方组件保留各自的许可证和署名。[项目许可证](./LICENSE) · [第三方许可证核对说明](./docs/third-party-licenses.md)
