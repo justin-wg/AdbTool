@@ -207,7 +207,8 @@ tr[data-selected="true"] { background: var(--selected); }
 .file-grid { list-style: none; margin: 0; padding: 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 7px; }
 .file-tile { display: grid; align-content: start; justify-items: center; gap: 8px; width: 100%; height: 100%; min-height: 92px; padding: 11px 5px; border: 1px solid transparent; border-radius: 7px; color: var(--ink); background: transparent; overflow-wrap: anywhere; }
 .file-tile svg { color: var(--accent); }
-.file-tile:hover, .file-tile[aria-pressed="true"] { background: var(--selected); border-color: var(--line); }
+.file-tile[aria-pressed="false"]:hover { background: var(--side); }
+.file-tile[aria-pressed="true"] { background: var(--selected); border-color: var(--line); }
 .file-context { position: fixed; z-index: 9; width: 220px; padding: 5px; display: grid; box-shadow: 0 10px 28px #111a2433; }
 .file-context .button { justify-content: flex-start; }
 .storage-results { overflow-x: auto; }
@@ -279,6 +280,8 @@ tr[data-selected="true"] { background: var(--selected); }
 .mirror-error { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 .mirror-tools { position: relative; align-self: center; flex: none; display: grid; gap: 3px; padding: 5px; border: 1px solid var(--stage-line); border-radius: 8px; background: var(--stage-button); }
 .mirror-tools .button { width: 33px; min-height: 30px; padding: 0; }
+.live-layout .mirror-tools { grid-template-columns: repeat(2, 1fr); justify-items: center; }
+.live-layout .mirror-tools > .mirror-action { grid-column: 1 / -1; justify-self: stretch; width: auto; justify-content: flex-start; padding-inline: 7px; }
 .mirror-more { position: absolute; right: calc(100% + 6px); bottom: 2px; z-index: 2; min-width: 142px; border: 1px solid var(--stage-line); background: var(--stage-button); padding: 4px; border-radius: 7px; display: grid; gap: 3px; }
 .mirror-more .button { width: 100%; justify-content: flex-start; padding: 0 7px; }
 .popup main { display: grid; grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0; padding: 10px; }

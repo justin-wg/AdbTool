@@ -453,9 +453,15 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
       </div>
       <div className="mirror-tools" aria-label="安卓系统操作">
         {deviceKeys.map(([label, Icon, code]) => <Button key={label} icon={Icon} title={label} aria-label={label} disabled={Boolean(packageName && status !== "live")} onClick={() => tapKey(code)} />)}
-        <Button icon={Bell} title="通知栏" aria-label="通知栏" disabled={status !== "live"} onClick={() => perform((writer) => writer.expandNotificationPanel())} />
-        <Button icon={Camera} title="保存截图" aria-label="保存截图" disabled={Boolean(packageName && status !== "live")} onClick={() => void screenshot()} />
-        <Button icon={MoreHorizontal} title="更多操作" aria-label="更多操作" aria-expanded={more} onClick={() => setMore(!more)} />
+        <Button className="mirror-action" icon={Bell} title="通知栏" aria-label="通知栏" disabled={status !== "live"} onClick={() => perform((writer) => writer.expandNotificationPanel())}>
+          {!standalone && "通知栏"}
+        </Button>
+        <Button className="mirror-action" icon={Camera} title="保存截图" aria-label="保存截图" disabled={Boolean(packageName && status !== "live")} onClick={() => void screenshot()}>
+          {!standalone && "保存截图"}
+        </Button>
+        <Button className="mirror-action" icon={MoreHorizontal} title="更多操作" aria-label="更多操作" aria-expanded={more} onClick={() => setMore(!more)}>
+          {!standalone && "更多操作"}
+        </Button>
         {more && <div className="mirror-more">
           <Button icon={RotateCw} disabled={status !== "live"} onClick={() => perform((writer) => writer.rotateDevice())}>旋转屏幕</Button>
           <Button icon={Keyboard} disabled={status !== "live"} onClick={() => { setText(""); setTextOpen(true); }}>发送文本</Button>

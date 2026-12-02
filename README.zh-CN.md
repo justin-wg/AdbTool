@@ -18,14 +18,19 @@
 
 ## 界面截图
 
-连上设备，首页就能看到电量、剩余存储、可用内存和网络地址。以下截图使用示例设备数据，点击图片可查看原图。
+连上设备，首页就能看到电量、剩余存储、可用内存和网络地址。以下截图来自当前 main 分支，使用示例设备数据，点击图片可查看原图。
 
 [![设备信息首页，当前选中通过 USB 连接的示例 Pixel 8，侧栏还有一台通过 Wi-Fi 连接的平板](./docs/screenshots/overview.png)](./docs/screenshots/overview.png)
 
-| 文件管理 | 投屏画质 | 命令手册 |
+| 文件管理 | 实时控制 | 设备服务 |
 | --- | --- | --- |
-| [![文件夹图标视图，已展开 Download 文件夹的右键菜单](./docs/screenshots/files.png)](./docs/screenshots/files.png) | [![投屏画质设置，可调整分辨率上限、视频码率和帧率](./docs/screenshots/mirror-quality.png)](./docs/screenshots/mirror-quality.png) | [![深色主题的命令手册，显示 dumpsys battery 示例及参数说明](./docs/screenshots/commands.png)](./docs/screenshots/commands.png) |
-| 右键点文件夹，可以直接往里传文件，也可以把整个目录下载为 TAR 包。 | 网络慢时可一键选「弱网」，也可以单独调整每个参数。 | 忘了参数怎么写？选中命令，就能查用法、复制适用于当前设备的示例。 |
+| [![Download 以蓝色选中，鼠标经过的 DCIM 显示灰色底色](./docs/screenshots/files.png)](./docs/screenshots/files.png) | [![投屏主窗口右侧工具栏直接显示通知栏、保存截图和更多操作](./docs/screenshots/mirror-tools.png)](./docs/screenshots/mirror-tools.png) | [![服务列表上方显示刷新错误，下方保留上次读取的两条记录](./docs/screenshots/services.png)](./docs/screenshots/services.png) |
+| 鼠标移到 DCIM 时，Download 仍是当前操作对象。 | 在主窗口直接展开通知栏或保存截图。 | 刷新失败时，可以查看错误原因和上次读到的服务。 |
+
+| 投屏画质 | 命令手册 |
+| --- | --- |
+| [![投屏画质设置，可调整分辨率上限、视频码率和帧率](./docs/screenshots/mirror-quality.png)](./docs/screenshots/mirror-quality.png) | [![深色主题的命令手册，显示 dumpsys battery 示例及参数说明](./docs/screenshots/commands.png)](./docs/screenshots/commands.png) |
+| 网络慢时可一键选「弱网」，也可以单独调整每个参数。 | 忘了参数怎么写？选中命令，就能查用法、复制适用于当前设备的示例。 |
 
 ## 功能
 

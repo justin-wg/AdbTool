@@ -18,14 +18,19 @@ I started this project because I wanted an ADB tool that fit the way I work. I t
 
 ## Screenshots
 
-The device overview puts battery level, free storage, memory, and network addresses on one screen. These screenshots use sample device data and English translations of the interface labels. The current desktop release is in Simplified Chinese. Select an image to see it at full size.
+The device overview puts battery level, free storage, memory, and network addresses on one screen. These screenshots show the current main branch with sample device data and English translations of the interface labels. The desktop release is in Simplified Chinese. Select an image to see it at full size.
 
 [![Device overview for a sample Pixel 8 connected over USB, with a second device connected over Wi-Fi](./docs/screenshots/en/overview.png)](./docs/screenshots/en/overview.png)
 
-| File manager | Mirroring quality | Command reference |
+| File manager | Live control | Android services |
 | --- | --- | --- |
-| [![Folder grid with the Download folder’s context menu open](./docs/screenshots/en/files.png)](./docs/screenshots/en/files.png) | [![Mirroring settings with resolution, bitrate, and frame rate controls](./docs/screenshots/en/mirror-quality.png)](./docs/screenshots/en/mirror-quality.png) | [![Dark-themed command reference with a dumpsys battery example and parameter descriptions](./docs/screenshots/en/commands.png)](./docs/screenshots/en/commands.png) |
-| Right-click a folder to upload to it or download it as a TAR archive. | Pick a preset for a slow connection, or tune each setting yourself. | Look up a command’s arguments and copy an example for the selected device. |
+| [![Download selected in blue, with the pointer over DCIM in gray](./docs/screenshots/en/files.png)](./docs/screenshots/en/files.png) | [![Mirroring toolbar with visible Notifications, Save screenshot, and More actions labels](./docs/screenshots/en/mirror-tools.png)](./docs/screenshots/en/mirror-tools.png) | [![Service list showing a refresh error above two previously loaded records](./docs/screenshots/en/services.png)](./docs/screenshots/en/services.png) |
+| Download stays selected when you hover over DCIM. | Open notifications or save a screenshot from the main window. | If a refresh fails, the last service list stays visible with the error. |
+
+| Mirroring quality | Command reference |
+| --- | --- |
+| [![Mirroring settings with resolution, bitrate, and frame rate controls](./docs/screenshots/en/mirror-quality.png)](./docs/screenshots/en/mirror-quality.png) | [![Dark-themed command reference with a dumpsys battery example and parameter descriptions](./docs/screenshots/en/commands.png)](./docs/screenshots/en/commands.png) |
+| Pick a preset for a slow connection, or tune each setting yourself. | Look up a command’s arguments and copy an example for the selected device. |
 
 ## Features
 

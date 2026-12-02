@@ -140,6 +140,7 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
   const [dragging, setDragging] = useState(false);
   const [operations, setOperations] = useState<{ app: AndroidApp; name: string }>();
   const search = query.trim().toLowerCase();
+  const listComplete = !pending && !error;
   const visible = apps.filter((app) => filter === "all" || (filter === "launchable" ? app.component : !app.system))
     .map((app) => {
       const details = metadata?.[app.package];
@@ -257,7 +258,7 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
       <label className="search-box"><Search size={16} /><input aria-label="搜索应用" placeholder="查找应用或包名" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
       <select aria-label="应用范围" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="launchable">可启动应用</option><option value="user">第三方应用</option><option value="all">全部应用</option></select>
     </div>
-    {error && <ErrorLine>{error}</ErrorLine>}
+    {error && <ErrorLine>{visible.length ? "应用列表刷新失败，以下是上次读取的结果。" : "应用列表读取失败。"} <code>{error}</code></ErrorLine>}
     {!error && metadataError && <div className="error-line"><Info size={16} aria-hidden="true" />
       <details className="app-metadata-error"><summary>应用信息读取失败 · 查看原因</summary><pre>{metadataError}</pre></details>
     </div>}
@@ -275,9 +276,10 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
           </div></td>
         </tr>)}</tbody>
       </table>
-      {!visible.length && <Empty icon={LayoutGrid} title={pending ? "正在读取应用" : "没有匹配的应用"} />}
+      {!visible.length && pending && <Empty icon={LayoutGrid} title="正在读取应用" />}
+      {!visible.length && listComplete && <Empty icon={LayoutGrid} title="没有匹配的应用" />}
     </section>
-    <small className="muted">{visible.length} / {apps.length} 个应用</small>
+    {(visible.length > 0 || listComplete) && <small className="muted">{visible.length} / {apps.length} 个应用</small>}
     {preview && <ApkInstallPreview apk={preview} device={device.name} installing={working === "install"}
       error={installError} close={closePreview} install={() => void install()} />}
     {operations && <AppOperations {...operations} metadata={metadata?.[operations.app.package]} device={device} useSu={useSu} close={() => setOperations(undefined)}

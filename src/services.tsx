@@ -32,6 +32,9 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
     (service.component.toLowerCase().includes(search) || service.label.toLowerCase().includes(search)));
   const binders = (scan?.binders ?? []).filter((service) =>
     service.name.toLowerCase().includes(search) || service.interface.toLowerCase().includes(search));
+  const scanComplete = !!scan && !loading && !error;
+  const appsComplete = scanComplete && !scan.apps_error && (filter === "all" || !scan.runtime_error);
+  const bindersComplete = scanComplete && !scan.binder_error;
 
   async function apply() {
     if (busy || !pending || !scan) return;
@@ -60,7 +63,7 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
         <option value="all">全部状态</option><option value="running">运行中</option><option value="stopped">未运行</option>
       </select>}
     </div>
-    {error && <ErrorLine>{error}</ErrorLine>}
+    {error && <ErrorLine>{scan ? "服务列表刷新失败，以下是上次读取的结果。" : "服务列表读取失败。"} <code>{error}</code></ErrorLine>}
     {section === "apps" ? <>
       {scan?.apps_error && <ErrorLine>已安装服务清单读取失败，仅显示可读取的运行记录。{scan.apps_error}</ErrorLine>}
       {scan?.runtime_error && <ErrorLine>运行状态读取失败。{scan.runtime_error}</ErrorLine>}
@@ -85,18 +88,20 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
               </td>
             </tr>;
           })}</tbody></table>
-        {!apps.length && <Empty icon={Server} title={loading ? "正在读取服务" : "没有可显示的应用服务"} />}
+        {!apps.length && loading && <Empty icon={Server} title="正在读取服务" />}
+        {!apps.length && appsComplete && <Empty icon={Server} title="没有可显示的应用服务" />}
       </section>
-      {scan && <small className="muted">{apps.length} / {scan.apps.length} 项应用服务</small>}
+      {scan && (apps.length > 0 || appsComplete) && <small className="muted">{apps.length} / {scan.apps.length} 项应用服务</small>}
     </> : <>
       {scan?.binder_error && <ErrorLine>{scan.binder_error}</ErrorLine>}
       <section className="panel table-panel">
         <table><thead><tr><th scope="col">服务名</th><th scope="col">接口</th><th scope="col">状态</th></tr></thead>
           <tbody>{binders.map((service) => <tr key={service.name}><td>{service.name}</td><td className="binder-interface"><code>{service.interface || "—"}</code></td><td><Badge tone="online">已注册</Badge></td></tr>)}</tbody>
         </table>
-        {!binders.length && <Empty icon={Server} title={loading ? "正在读取系统 Binder" : "没有可显示的系统 Binder"} />}
+        {!binders.length && loading && <Empty icon={Server} title="正在读取系统 Binder" />}
+        {!binders.length && bindersComplete && <Empty icon={Server} title="没有可显示的系统 Binder" />}
       </section>
-      {scan && <small className="muted">{binders.length} / {scan.binders.length} 项 · 由系统管理</small>}
+      {scan && (binders.length > 0 || bindersComplete) && <small className="muted">{binders.length} / {scan.binders.length} 项 · 由系统管理</small>}
     </>}
     {pending && <Modal title={pending.stop ? "停止服务" : "启动服务"} description={`${device.name} · Android 用户 ${scan?.user_id}`}
       close={() => setPending(undefined)} dismissible={!busy}>
