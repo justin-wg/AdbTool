@@ -14,19 +14,17 @@
 
 ## Why I built AdbTool
 
-When I used Escrcpy, I had a little ritual with the row of buttons beneath the device screen. Back and Home were old friends. For the less familiar ones, I’d park the mouse and let the tooltip introduce us. I appreciate how much Escrcpy puts within reach. Using it and a few similar tools helped me figure out where my own hands expected things to be, so I built AdbTool around those habits.
-
-I write software for a living, so “while I’m here, let me check one more thing” is how AdbTool ended up with a service browser and an APK manifest viewer. You might only ever use two or three of the tools here. I hope those few feel right at home.
+I started this project because I wanted an ADB tool that fit the way I work. I tried Escrcpy and other tools like it, but I never felt quite at home with them. Take the row of buttons below the device screen in Escrcpy. I recognize the ones I use most, but for the others I sometimes have to hover for a moment to find out what they do. (I don’t mean that as a criticism of Escrcpy’s design.) So I decided to build an ADB tool around my own habits. Since I’m a software developer, it may include quite a few features that most people will never need. I still hope you’ll find it comfortable to use, too.
 
 ## Screenshots
 
-The device overview puts battery level, free storage, memory, and network addresses on one screen. These screenshots show the Simplified Chinese interface with sample device data. Select an image to see it at full size.
+The device overview puts battery level, free storage, memory, and network addresses on one screen. These screenshots use sample device data and English translations of the interface labels. The current desktop release is in Simplified Chinese. Select an image to see it at full size.
 
-[![Device overview for a sample Pixel 8 connected over USB, with a second device connected over Wi-Fi](./docs/screenshots/overview.png)](./docs/screenshots/overview.png)
+[![Device overview for a sample Pixel 8 connected over USB, with a second device connected over Wi-Fi](./docs/screenshots/en/overview.png)](./docs/screenshots/en/overview.png)
 
 | File manager | Mirroring quality | Command reference |
 | --- | --- | --- |
-| [![Folder grid with the Download folder’s context menu open](./docs/screenshots/files.png)](./docs/screenshots/files.png) | [![Mirroring settings with resolution, bitrate, and frame rate controls](./docs/screenshots/mirror-quality.png)](./docs/screenshots/mirror-quality.png) | [![Dark-themed command reference with a dumpsys battery example and parameter descriptions](./docs/screenshots/commands.png)](./docs/screenshots/commands.png) |
+| [![Folder grid with the Download folder’s context menu open](./docs/screenshots/en/files.png)](./docs/screenshots/en/files.png) | [![Mirroring settings with resolution, bitrate, and frame rate controls](./docs/screenshots/en/mirror-quality.png)](./docs/screenshots/en/mirror-quality.png) | [![Dark-themed command reference with a dumpsys battery example and parameter descriptions](./docs/screenshots/en/commands.png)](./docs/screenshots/en/commands.png) |
 | Right-click a folder to upload to it or download it as a TAR archive. | Pick a preset for a slow connection, or tune each setting yourself. | Look up a command’s arguments and copy an example for the selected device. |
 
 ## Features
@@ -60,8 +58,6 @@ Starting with v0.1.26, the app checks the latest stable GitHub Release on launch
 1. Enable developer options and USB debugging or wireless debugging on the Android device.
 2. For USB, plug in the device and accept the debugging prompt. For Wi-Fi, use **Connect device → LAN discovery** to find devices, or enter an address directly. Direct connections use port `5555` if you omit the port. Use the separate port shown on Android's pairing screen when pairing manually.
 3. Select the device to open its overview. Features such as private app storage, service controls, and virtual displays depend on Android version, device support, and granted permissions.
-
-The desktop interface is currently in Simplified Chinese.
 
 ## Build from source
 
