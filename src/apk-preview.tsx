@@ -3,6 +3,12 @@ import { bytes } from "./adb";
 import { Button, ErrorLine, Modal } from "./ui";
 
 export interface ApkPreview {
+  device_check: {
+    summary: string;
+    installed_fingerprints: string[];
+    apk_fingerprints: string[];
+    warning: string | null;
+  } | null;
   file_name: string;
   size: number;
   sha256: string;
@@ -37,10 +43,21 @@ export function ApkInstallPreview({ apk, device, installing, error, close, insta
     ["原生库架构", apk.abis.join("、")],
     ["文件", apk.file_name],
     ["文件大小", bytes(apk.size)],
-    ["SHA-256", apk.sha256],
+    ["APK 文件 SHA-256", apk.sha256],
   ];
   return <Modal title="安装前预览" description={"目标设备 · " + device} close={close} dismissible={!installing}>
     <div className="dialog-body apk-preview">
+      {apk.device_check && <section className="panel field-group">
+        <h3>设备安装与签名检查</h3>
+        <p className="notice">{apk.device_check.summary}</p>
+        {apk.device_check.warning && <ErrorLine>{apk.device_check.warning}</ErrorLine>}
+        <dl>{([
+          ["原应用证书 SHA-256", apk.device_check.installed_fingerprints],
+          ["待安装 APK 证书 SHA-256", apk.device_check.apk_fingerprints],
+        ] as const).map(([label, fingerprints]) =>
+          fingerprints.length > 0 && <div key={label}><dt>{label}</dt><dd>{fingerprints.map(fp => <code key={fp} style={{ display: "block" }}>{fp}</code>)}</dd></div>
+        )}</dl>
+      </section>}
       <section className="panel field-group">
         <h3><PackagePlus size={16} />{apk.name ?? apk.package}</h3>
         <dl>{rows.map(([label, value]) => value && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>

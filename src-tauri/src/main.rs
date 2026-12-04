@@ -3,6 +3,7 @@
 mod adb;
 mod adb_service;
 mod apk;
+mod apk_signing;
 mod bridge;
 mod files;
 mod services;

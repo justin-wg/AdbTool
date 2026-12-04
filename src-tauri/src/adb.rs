@@ -1133,11 +1133,20 @@ pub(crate) async fn install_apk(target: Target, path: PathBuf) -> Result<String,
     }
     let mut process = command(Some(&target))?;
     process.args(["install", "-r"]).arg(path);
-    let result = output(process, Duration::from_secs(300)).await?.checked()?;
-    if result.lines().any(|line| line.trim() == "Success") {
-        Ok("APK 已安装".into())
+    let result = output(process, Duration::from_secs(300)).await?.checked();
+    match result {
+        Ok(text) if text.lines().any(|line| line.trim() == "Success") => Ok("APK 已安装".into()),
+        Ok(text) | Err(text) => Err(apk_install_error(text.trim())),
+    }
+}
+
+fn apk_install_error(message: &str) -> String {
+    if message.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+        && message.to_ascii_lowercase().contains("signature")
+    {
+        format!("{message}\nAndroid 拒绝了签名不一致的更新。请改用同签名的 APK；如确需更换普通应用的签名，请先备份数据、卸载原应用，再安装。")
     } else {
-        Err(result.trim().to_owned())
+        message.to_owned()
     }
 }
 
@@ -1228,6 +1237,15 @@ pub async fn check_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signature_rejection_preserves_the_android_error() {
+        let conflict = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package signatures do not match]";
+        let shown = apk_install_error(conflict);
+        assert!(shown.starts_with(conflict) && shown.contains("先备份"));
+        let other = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]";
+        assert_eq!(apk_install_error(other), other);
+    }
 
     #[test]
     fn mdns_separates_pairing_and_connection_addresses() {

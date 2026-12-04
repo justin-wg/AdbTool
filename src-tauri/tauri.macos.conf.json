@@ -1,6 +1,14 @@
 {
   "bundle": {
     "resources": { "adb-runtime/macos/": "platform-tools/" },
-    "macOS": { "signingIdentity": "-" }
+    "macOS": {
+      "signingIdentity": "-",
+      "dmg": {
+        "background": "assets/dmg/background.png",
+        "windowSize": { "width": 680, "height": 340 },
+        "appPosition": { "x": 176, "y": 227 },
+        "applicationFolderPosition": { "x": 504, "y": 227 }
+      }
+    }
   }
 }

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="340" viewBox="0 0 680 340">
+  <defs>
+    <pattern id="grid" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="7" r=".8" fill="#8bd5b4" opacity=".26"/>
+    </pattern>
+    <clipPath id="header"><path d="M0 0h680v144H0z"/></clipPath>
+  </defs>
+  <path fill="#f4f7f5" d="M0 0h680v340H0z"/>
+  <g clip-path="url(#header)">
+    <path fill="#113e32" d="M0 0h680v144H0z"/>
+    <path fill="url(#grid)" d="M435 0h245v144H435z"/>
+    <g transform="translate(533 18) rotate(12 35 51)" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="0" y="0" width="70" height="106" rx="13" fill="#123e32" stroke="#80bea5" stroke-width="2"/>
+      <path d="M27 9h16M29 97h12" stroke="#70aa92" stroke-width="2.5"/>
+      <path d="m21 43 10 10-10 10m16 0h12" fill="none" stroke="#bcf2d8" stroke-width="4"/>
+      <path d="M31 107v6h8v-6m-4 7v8q0 8 8 8h64" fill="none" stroke="#80bea5" stroke-width="2.5"/>
+    </g>
+  </g>
+  <g font-family="Helvetica Neue, PingFang SC, sans-serif">
+    <text x="36" y="57" font-size="34" font-weight="bold" fill="#fff">ADB 工具集</text>
+    <text x="37" y="92" font-size="17" fill="#f0faf5">将应用拖到右侧的「应用程序」文件夹。</text>
+    <text x="37" y="116" font-size="14" fill="#b8d6c8">Drag the app to Applications to install.</text>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M285 227h82" stroke="#a7cbb9" stroke-width="2.5" stroke-dasharray="2 8"/>
+    <path d="M353 227h36m-10-10 10 10-10 10" stroke="#08674d" stroke-width="3"/>
+  </g>
+</svg>

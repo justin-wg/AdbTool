@@ -252,7 +252,7 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
       aria-busy={working === "preview" || working === "install"} onClick={() => void selectApk()}>
       <PackagePlus size={22} aria-hidden="true" />
       <span><strong>{working === "preview" ? "正在读取 APK…" : "安装 APK"}</strong>
-        <small>{dragging ? "松开后预览 APK" : "拖拽一个 APK 到这里，或点击选择文件"}</small></span>
+        <small>{working === "preview" ? "正在检查目标设备。如已有同包名应用，将传输 APK 以核对签名。" : dragging ? "松开后预览 APK" : "拖拽一个 APK 到这里，或点击选择文件"}</small></span>
     </button>
     <div className="filters">
       <label className="search-box"><Search size={16} /><input aria-label="搜索应用" placeholder="查找应用或包名" value={query} onChange={(e) => setQuery(e.target.value)} /></label>

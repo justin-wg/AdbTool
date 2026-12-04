@@ -18,6 +18,7 @@ const RESOURCES: &str = "resources.arsc";
 
 #[derive(Serialize)]
 pub struct ApkPreview {
+    device_check: Option<crate::apk_signing::DeviceCheck>,
     file_name: String,
     size: u64,
     sha256: String,
@@ -87,6 +88,15 @@ pub async fn inspect_apk(
         .await
         .map_err(|error| format!("APK 预览任务未完成 · {error}"))
         .and_then(|result| result);
+    let result = match result {
+        Ok((mut preview, staged)) => {
+            preview.device_check = Some(
+                crate::apk_signing::check(&staged.target, &preview.package, &staged.path).await,
+            );
+            Ok((preview, staged))
+        }
+        Err(error) => Err(error),
+    };
     let mut pending = state.0.lock().map_err(|e| e.to_string())?;
     let current = pending
         .as_mut()
@@ -406,6 +416,7 @@ fn read_apk(path: &Path, file_name: String, size: u64) -> Result<ApkPreview, Str
     .map_err(|e| format!("无法计算 APK 摘要 · {e}"))?;
 
     Ok(ApkPreview {
+        device_check: None,
         file_name,
         size,
         sha256: format!("{:x}", checksum.finalize()),
