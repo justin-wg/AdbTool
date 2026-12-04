@@ -11,7 +11,7 @@ type Status = "checking" | "current" | "available" | "downloading" | "installing
 
 function packageLabel(name: string) {
   if (name.endsWith(".dmg")) return "下载、安装并重启";
-  return name.endsWith("-setup.exe") ? "Windows 安装版" : "Windows 单文件版";
+  return name.endsWith("-setup.exe") ? "Windows 安装版 · 安装并重启" : "Windows 单文件版";
 }
 
 export function UpdatePanel({ version }: { version: string }) {
@@ -55,7 +55,7 @@ export function UpdatePanel({ version }: { version: string }) {
     setStatus("downloading");
     try {
       const progress = new Channel<number>();
-      const automatic = asset.name.endsWith(".dmg");
+      const automatic = asset.name.endsWith(".dmg") || asset.name.endsWith("-setup.exe");
       progress.onmessage = value => {
         setPercent(value);
         if (automatic && value === 100) setStatus("installing");
@@ -95,7 +95,7 @@ export function UpdatePanel({ version }: { version: string }) {
           {status === "downloading" && <div>正在下载 {percent}%<progress max={100} value={percent} /></div>}
           {status === "installing" && <p>正在校验并安装更新，完成后会自动重新打开应用。</p>}
           {status === "saved" && <><strong>更新包已下载并通过 SHA-256 校验</strong><p className="update-path">{saved}</p>
-            <p>{/-setup(?: \(\d+\))?\.exe$/i.test(saved) ? "退出当前应用，再运行下载的安装程序。" : "退出当前应用，再用下载的 EXE 替换旧文件。"}</p></>}
+            <p>退出当前应用，再用下载的 EXE 替换旧文件。</p></>}
         </div>
         {error && <ErrorLine>{error}</ErrorLine>}
         {status === "error" && fallback()}

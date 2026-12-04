@@ -178,7 +178,32 @@ fn close_mirror(window: Window, label: String) -> Result<bool, String> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        let app = app.clone();
+        // A mirror can outlive the main window. Build any replacement off the UI thread.
+        tauri::async_runtime::spawn_blocking(move || {
+            let main = app.get_webview_window("main").or_else(|| {
+                let config = app
+                    .config()
+                    .app
+                    .windows
+                    .iter()
+                    .find(|w| w.label == "main")?;
+                WebviewWindowBuilder::from_config(&app, config)
+                    .ok()?
+                    .build()
+                    .ok()
+            });
+            if let Some(main) = main {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        });
+    }));
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| Ok(adb_service::setup(app)?))
         .on_page_load(|webview, payload| {

@@ -202,6 +202,22 @@ pub async fn download_update(
     }
     #[cfg(not(target_os = "macos"))]
     {
+        #[cfg(windows)]
+        if asset.name.ends_with("-setup.exe") {
+            let cache = app
+                .path()
+                .app_cache_dir()
+                .map_err(|e| e.to_string())?
+                .join("updates");
+            let setup = save_asset(&cache, &tag, &asset, progress).await?;
+            std::process::Command::new(&setup)
+                .args(["/P", "/UPDATE", "/R"])
+                .current_dir(&cache)
+                .spawn()
+                .map_err(|e| format!("安装程序未能启动：{e}。已校验的安装包位于 {setup}"))?;
+            app.exit(0);
+            return Ok(String::new());
+        }
         let dir = app.path().download_dir().map_err(|e| e.to_string())?;
         save_asset(&dir, &tag, &asset, progress).await
     }
