@@ -3,7 +3,7 @@
 mod adb;
 mod adb_service;
 mod apk;
-mod apk_signing;
+mod apk_device;
 mod bridge;
 mod files;
 mod services;
@@ -216,6 +216,8 @@ fn main() {
             adb::uninstall_app,
             adb::set_system_app_enabled,
             adb::launch_app,
+            apk::begin_apk_drop,
+            apk::append_apk_drop,
             apk::inspect_apk,
             apk::discard_apk,
             apk::install_apk,

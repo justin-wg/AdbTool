@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Download, Eraser, PackageMinus, Power, Trash2 } from "lucide-react";
 import { bytes, message, request, type AndroidApp, type AppMetadata, type AppStorage, type Device } from "./adb";
-import { Button, ErrorLine, Modal } from "./ui";
+import { Button, ErrorLine, Modal, Sections } from "./ui";
 
 type UninstallMode = "keep_data" | "remove_data";
 
@@ -38,6 +38,7 @@ export function ClearAppData({ name, packageName, userId, device, close, cleared
 export function AppOperations({ app, name, metadata, device, useSu, close, removed }: {
   app: AndroidApp; name: string; metadata?: AppMetadata; device: Device; useSu: boolean; close: () => void; removed: (notice: string) => void;
 }) {
+  const [section, setSection] = useState("操作");
   const [action, setAction] = useState<"menu" | "toggle" | "clear_data" | UninstallMode>("menu");
   const [changing, setChanging] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -112,15 +113,20 @@ export function AppOperations({ app, name, metadata, device, useSu, close, remov
     <div className="dialog-body">
       <div className="label-cell"><div><strong>{name}</strong>{name !== app.package && <code>{app.package}</code>}</div></div>
       {action === "menu" ? <>
-        <section className="panel field-group"><h3>版本与安装信息</h3><dl>
+        <Sections label="应用详情分类" options={["操作", "版本信息", "空间占用"]} value={section} change={setSection} />
+        {section === "版本信息" && <section className="panel field-group"><h3>版本与安装信息</h3><dl>
           {infoRows.length ? infoRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)
             : <div><dt>版本</dt><dd className="muted">暂无版本信息</dd></div>}
-        </dl></section>
+        </dl></section>}
+        {section === "空间占用" && <>
         {!storage && !storageError && <p role="status" className="muted">正在读取空间占用…</p>}
         {storageError && <ErrorLine>{storageError}</ErrorLine>}
         {storageRows && <section className="panel field-group"><h3>空间占用</h3><dl>{storageRows.map(([label, size]) =>
           <div key={label}><dt>{label}</dt><dd>{size == null ? "设备未提供" : bytes(size)}</dd></div>)}</dl></section>}
         {storage?.warning && <details className="app-metadata-error"><summary>查看统计不可用的原因</summary><pre>{storage.warning}</pre></details>}
+        </>}
+        {section === "操作" && <>
+        <p className="muted">{metadata?.version_name && `版本 ${metadata.version_name} · `}{storage?.total_bytes != null ? `总占用 ${bytes(storage.total_bytes)}` : storageError || storage ? "暂无总占用数据" : "正在读取空间占用…"}</p>
         {exportError && <ErrorLine>{exportError}</ErrorLine>}
         {notice && <p role="status" className="muted">{notice}</p>}
         <div className="app-operation-list">
@@ -133,7 +139,7 @@ export function AppOperations({ app, name, metadata, device, useSu, close, remov
         </> : <>
           <Button icon={PackageMinus} disabled={exporting} onClick={() => { setUninstallError(""); setAction("keep_data"); }}>卸载并保留数据</Button>
           <Button icon={Trash2} disabled={exporting} onClick={() => { setUninstallError(""); setAction("remove_data"); }}>卸载并清除数据</Button>
-        </>}</div>
+        </>}</div></>}
       </> : <>
         <p>{action === "toggle" ? (app.enabled ? "停用后，此用户需要重新启用应用才能启动。" : "为此用户重新启用该应用。")
           : action === "keep_data" ? "卸载后保留此用户的应用数据和缓存。" : "卸载时会删除此用户的应用数据和缓存。"}</p>

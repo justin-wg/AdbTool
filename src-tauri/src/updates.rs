@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tokio::io::AsyncWriteExt;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const API: &str = "https://api.github.com/repos/justin-wg/AdbTool/releases/latest";
 const REPO: &str = "https://github.com/justin-wg/AdbTool";
 const RELEASE_PAGE: &str = "https://github.com/justin-wg/AdbTool/releases/latest";
@@ -33,7 +36,7 @@ pub struct Offer {
 }
 
 #[derive(Default)]
-pub struct Updates(Mutex<Option<Offer>>);
+pub struct Updates(Mutex<Option<Offer>>, tokio::sync::Mutex<()>);
 
 fn select_release(
     release: Release,
@@ -171,6 +174,7 @@ pub async fn download_update(
     name: String,
     progress: Channel<u8>,
 ) -> Result<String, String> {
+    let _update = state.1.try_lock().map_err(|_| "正在处理另一个更新")?;
     let asset = state
         .0
         .lock()
@@ -180,8 +184,27 @@ pub async fn download_update(
         .and_then(|offer| offer.assets.iter().find(|asset| asset.name == name))
         .cloned()
         .ok_or("发布信息已变更，请重新检查更新")?;
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    save_asset(&dir, &tag, &asset, progress).await
+    #[cfg(target_os = "macos")]
+    {
+        let binary = tauri::process::current_binary(&app.env()).map_err(|e| e.to_string())?;
+        let bundle = macos::bundle_for(&binary)?.to_owned();
+        let cache = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let image = save_asset(cache.path(), &tag, &asset, progress).await?;
+        let next = tag.trim_start_matches('v').to_owned();
+        let current = app.package_info().version.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            macos::install(Path::new(&image), &bundle, &current, &next)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        app.exit(0);
+        Ok(String::new())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+        save_asset(&dir, &tag, &asset, progress).await
+    }
 }
 
 async fn save_asset(

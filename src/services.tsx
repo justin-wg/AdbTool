@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Play, RefreshCw, Search, Server, Square } from "lucide-react";
 import { appLabel, message, request, type Device } from "./adb";
-import { Badge, Button, Empty, ErrorLine, Heading, Modal } from "./ui";
+import { Badge, Button, Empty, ErrorLine, Heading, Modal, Pager, usePages } from "./ui";
 
 interface AppService {
   component: string; label: string; declares_foreground: boolean;
@@ -32,6 +32,7 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
     (service.component.toLowerCase().includes(search) || service.label.toLowerCase().includes(search)));
   const binders = (scan?.binders ?? []).filter((service) =>
     service.name.toLowerCase().includes(search) || service.interface.toLowerCase().includes(search));
+  const pages = usePages(section === "apps" ? apps.length : binders.length, JSON.stringify([section, filter, search]));
   const scanComplete = !!scan && !loading && !error;
   const appsComplete = scanComplete && !scan.apps_error && (filter === "all" || !scan.runtime_error);
   const bindersComplete = scanComplete && !scan.binder_error;
@@ -62,6 +63,7 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
       {section === "apps" && <select aria-label="筛选运行状态" value={filter} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">全部状态</option><option value="running">运行中</option><option value="stopped">未运行</option>
       </select>}
+      <Pager model={pages} label="服务列表" />
     </div>
     {error && <ErrorLine>{scan ? "服务列表刷新失败，以下是上次读取的结果。" : "服务列表读取失败。"} <code>{error}</code></ErrorLine>}
     {section === "apps" ? <>
@@ -69,7 +71,7 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
       {scan?.runtime_error && <ErrorLine>运行状态读取失败。{scan.runtime_error}</ErrorLine>}
       <section className="panel table-panel">
         <table><thead><tr><th scope="col">服务 / 所属应用</th><th scope="col">运行类型</th><th scope="col">状态</th><th scope="col" className="row-actions">操作</th></tr></thead>
-          <tbody>{apps.map((service) => {
+          <tbody>{apps.slice(pages.start, pages.end).map((service) => {
             const [pkg, name] = service.component.split("/");
             const running = isRunning(service);
             const stop = running || service.state === "pending";
@@ -96,7 +98,7 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
       {scan?.binder_error && <ErrorLine>{scan.binder_error}</ErrorLine>}
       <section className="panel table-panel">
         <table><thead><tr><th scope="col">服务名</th><th scope="col">接口</th><th scope="col">状态</th></tr></thead>
-          <tbody>{binders.map((service) => <tr key={service.name}><td>{service.name}</td><td className="binder-interface"><code>{service.interface || "—"}</code></td><td><Badge tone="online">已注册</Badge></td></tr>)}</tbody>
+          <tbody>{binders.slice(pages.start, pages.end).map((service) => <tr key={service.name}><td>{service.name}</td><td className="binder-interface"><code>{service.interface || "—"}</code></td><td><Badge tone="online">已注册</Badge></td></tr>)}</tbody>
         </table>
         {!binders.length && loading && <Empty icon={Server} title="正在读取系统 Binder" />}
         {!binders.length && bindersComplete && <Empty icon={Server} title="没有可显示的系统 Binder" />}

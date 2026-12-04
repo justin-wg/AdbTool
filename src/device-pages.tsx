@@ -1,10 +1,9 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowUpRight, BatteryCharging, Cpu, Download, HardDrive, Info, LayoutGrid, Monitor, MoreHorizontal, PackagePlus, Play, RefreshCw, Search, ShieldCheck, Smartphone, Terminal, Wifi } from "lucide-react";
-import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
+import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { appLabel, bytes, formatAddress, message, outputOf, parseFields, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, request, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type FrameSize } from "./adb";
-import { Badge, Button, Empty, ErrorLine, Heading, Modal } from "./ui";
+import { Badge, Button, Empty, ErrorLine, Heading, Modal, Pager, Sections, usePages } from "./ui";
 import { AppOperations } from "./app-operations";
 import { ApkInstallPreview, type ApkPreview } from "./apk-preview";
 
@@ -34,6 +33,9 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
   device: Device; info: DeviceInfo | undefined; loading: boolean; error: string; refresh: () => void; authorize: (value: boolean) => Promise<void>;
   notify: (text: string) => void;
 }) {
+  const [section, setSection] = useState("概览");
+  const [sourceKey, setSourceKey] = useState("");
+  const source = info?.sections.find(item => item.key === sourceKey) ?? info?.sections[0];
   const [asking, setAsking] = useState(false);
   const props = parseProperties(outputOf(info, "properties"));
   const power = parseFields(outputOf(info, "battery"));
@@ -41,7 +43,9 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
   const density = parseFields(outputOf(info, "density"));
   const storage = parseInternalStorage(outputOf(info, "storage"));
   const network = parseNetworkInterfaces(outputOf(info, "network"), outputOf(info, "routes"));
-  const networkRows: [string, ReactNode][] = network.map(({ name, mac, ipv4, ipv6, gateways }) => [
+  const primaryNetwork = network.find(item => item.gateways.length) ?? network.find(item => item.ipv4.length) ?? network[0];
+  const networkPages = usePages(network.length, device.target.serial, 4);
+  const networkRows: [string, ReactNode][] = network.slice(networkPages.start, networkPages.end).map(({ name, mac, ipv4, ipv6, gateways }) => [
     name,
     <span className="network-values">
       {[["IPv4", ipv4.join(", ")], ["IPv6", ipv6.join(", ")], ["MAC", mac], ["默认网关", gateways.join(", ")]]
@@ -77,17 +81,25 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
     {error && <ErrorLine>{error}</ErrorLine>}
     {!info && !error && <Empty icon={Activity} title="正在读取设备信息" />}
     {info && <>
+      <Sections label="设备信息分类" options={["概览", "系统与硬件", "网络接口", "原始输出"]} value={section} change={setSection} />
+      {section === "概览" && <>
       <div className="summary panel">
         {([[Smartphone, "系统版本", androidVersion ? `Android ${androidVersion}` : "—"],
           [BatteryCharging, "电池", [battery, temperature].filter(Boolean).join(" · ") || "—"],
           [HardDrive, "内部存储总量", bytes(storage?.total ?? null), `可用 ${bytes(storage?.available ?? null)}`],
-          [Monitor, "屏幕", mainResolution || "—"]] as const).map(([Icon, label, value, detail]) =>
+          [Cpu, "内存总量", bytes(memory.total ?? null), `${memory.available == null && memory.free != null ? "空闲" : "可用"} ${bytes(memory.available ?? memory.free ?? null)}`]] as const).map(([Icon, label, value, detail]) =>
           <div key={label}><span className="icon-tile"><Icon size={18} /></span><div>
             <small>{label}</small><strong>{value}</strong>{detail && <small>{detail}</small>}
           </div></div>)}
       </div>
-      <Group title="网络信息" icon={Wifi} rows={networkRows.length ? networkRows : [["网络接口", null]]} />
       <div className="field-grid">
+        <Group title="设备" icon={Monitor} rows={[["型号", props["ro.product.model"] || device.name], ["硬件平台", props["ro.soc.model"] || props["ro.hardware"]], ["屏幕", mainResolution]]} />
+        <Group title="网络信息" icon={Wifi} rows={[
+          ["接口", primaryNetwork?.name], ["IP 地址", primaryNetwork?.ipv4[0] ?? primaryNetwork?.ipv6[0]], ["MAC", primaryNetwork?.mac],
+        ]} />
+      </div></>}
+      {section === "网络接口" && <><Pager model={networkPages} label="网络接口" /><Group title="网络信息" icon={Wifi} rows={networkRows.length ? networkRows : [["网络接口", null]]} /></>}
+      {section === "系统与硬件" && <div className="field-grid">
         <Group title="系统与连接" icon={Smartphone} rows={[
           ["型号", props["ro.product.model"] || device.name],
           ["Android API / ABI", [androidApi, props["ro.product.cpu.abi"]].filter(Boolean).join(" / ")],
@@ -105,15 +117,15 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
           ["电池电压", power.voltage ? `${power.voltage} mV` : null],
           ["内核", outputOf(info, "kernel").trim().split(" ").slice(0, 3).join(" ")],
         ]} />
-      </div>
-      <div className="notice"><Info size={16} /><span>{info.permission === "shell" ? "当前以 Shell 权限查询。受限字段会在原始输出里标出。" : "Root 查询已启用，附加显示私有目录、挂载点和进程信息。"} </span></div>
+      </div>}
+      {section === "原始输出" && <><div className="notice"><Info size={16} /><span>{info.permission === "shell" ? "当前以 Shell 权限查询。受限字段会在原始输出里标出。" : "Root 查询已启用，附加显示私有目录、挂载点和进程信息。"} </span></div>
       <section className="panel raw-sections">
         <h3><Terminal size={16} />查询来源与原始输出</h3>
-        {info.sections.map(({ key, source, result }) => <details key={key}>
-          <summary><span>{labels[key] ?? key}</span><code>{source}</code><Badge tone={result.ok ? "neutral" : "warning"}>{result.ok ? "已读取" : "读取失败"}</Badge></summary>
-          <pre>{[result.text, result.error].filter(Boolean).join("\n") || "设备未返回数据"}</pre>
-        </details>)}
-      </section>
+        {source && <><div className="source-select"><select aria-label="查询来源" value={source.key} onChange={e => setSourceKey(e.target.value)}>
+          {info.sections.map(item => <option key={item.key} value={item.key}>{labels[item.key] ?? item.key}</option>)}
+        </select><code>{source.source}</code><Badge tone={source.result.ok ? "neutral" : "warning"}>{source.result.ok ? "已读取" : "读取失败"}</Badge></div>
+          <pre>{[source.result.text, source.result.error].filter(Boolean).join("\n") || "设备未返回数据"}</pre></>}
+      </section></>}
     </>}
   </>;
 }
@@ -136,7 +148,6 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
   const token = useRef("");
   const [preview, setPreview] = useState<ApkPreview>();
   const [installError, setInstallError] = useState("");
-  const dropZone = useRef<HTMLButtonElement>(null);
   const [dragging, setDragging] = useState(false);
   const [operations, setOperations] = useState<{ app: AndroidApp; name: string }>();
   const search = query.trim().toLowerCase();
@@ -147,6 +158,7 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
       return { app, name: appLabel(app.package, details?.label), details };
     })
     .filter(({ app, name }) => name.toLowerCase().includes(search) || app.package.toLowerCase().includes(search));
+  const pages = usePages(visible.length, JSON.stringify([filter, search]));
   const start = async (app: AndroidApp, independent: boolean) => {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -166,27 +178,47 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
     };
   }, []);
 
-  async function selectApk(droppedPath?: string) {
+  async function selectApk(file?: File) {
     if (inFlight.current || operations || token.current) return;
     inFlight.current = true;
     setWorking("preview");
+    let keepPreview = false;
+    const current = crypto.randomUUID();
+    token.current = current;
     try {
-      const path = droppedPath ?? await open({ multiple: false, filters: [{ name: "Android APK", extensions: ["apk"] }] });
-      if (typeof path !== "string" || !mounted.current) return;
-      const current = crypto.randomUUID();
-      token.current = current;
+      let path: string | null = null;
+      if (file) {
+        await request("begin_apk_drop", { token: current, name: file.name, size: file.size });
+        const chunkSize = 1024 * 1024;
+        for (let offset = 0; offset < file.size; offset += chunkSize) {
+          if (token.current !== current) return;
+          const chunk = await file.slice(offset, offset + chunkSize).arrayBuffer();
+          await invoke("append_apk_drop", chunk, { headers: { "x-apk-token": current, "x-apk-offset": String(offset) } });
+        }
+      } else {
+        path = await open({ multiple: false, filters: [{ name: "Android APK", extensions: ["apk"] }] });
+        if (!path) return;
+      }
+      if (token.current !== current) return;
       const apk = await request<ApkPreview>("inspect_apk", { target: device.target, path, token: current });
-      if (token.current !== current) {
-        void request("discard_apk", { token: current }).catch(() => undefined);
+      if (token.current !== current) return;
+      setInstallError("");
+      if (apk.installed_version || apk.install_block) {
+        keepPreview = true;
+        setPreview(apk);
         return;
       }
-      setInstallError("");
-      setPreview(apk);
+      await performInstall(current);
     } catch (error) {
-      if (mounted.current) { token.current = ""; notify(message(error)); }
+      if (mounted.current) notify(message(error));
     } finally {
       inFlight.current = false;
       if (mounted.current) setWorking("");
+      // Only a matching, open confirmation keeps the staged APK.
+      if (token.current !== current || !keepPreview) {
+        void request("discard_apk", { token: current }).catch(() => undefined);
+        if (token.current === current) token.current = "";
+      }
     }
   }
 
@@ -198,19 +230,22 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
     if (current) void request("discard_apk", { token: current }).catch(() => undefined);
   }
 
+  async function performInstall(current: string) {
+    setWorking("install");
+    const result = await request<string>("install_apk", { token: current });
+    if (token.current !== current) return;
+    token.current = "";
+    setPreview(undefined);
+    notify(result);
+    refresh();
+  }
+
   async function install() {
     if (!preview || preview.install_block || !token.current || inFlight.current) return;
     inFlight.current = true;
-    setWorking("install");
     setInstallError("");
     try {
-      const result = await request<string>("install_apk", { token: token.current });
-      token.current = "";
-      if (mounted.current) {
-        setPreview(undefined);
-        notify(result);
-        refresh();
-      }
+      await performInstall(token.current);
     } catch (error) {
       if (mounted.current) setInstallError(message(error));
     } finally {
@@ -218,45 +253,36 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
       if (mounted.current) setWorking("");
     }
   }
-  const handleDrag = useEffectEvent((event: DragDropEvent) => {
-    const zone = dropZone.current;
-    if (event.type === "leave" || !zone || inFlight.current || operations || token.current) {
-      setDragging(false);
-      return;
-    }
-    // Wry 0.57 sends Cocoa points on macOS and physical pixels on Windows.
-    const scale = navigator.platform.startsWith("Mac") ? 1 : window.devicePixelRatio;
-    const { x, y } = event.position.toLogical(scale);
-    const over = zone.contains(document.elementFromPoint(x, y));
-    setDragging(over && event.type !== "drop");
-    if (event.type !== "drop" || !over) return;
-    if (event.paths.length !== 1 || !/\.apk$/i.test(event.paths[0])) {
-      notify("每次请拖入一个 APK 文件");
-      return;
-    }
-    void selectApk(event.paths[0]);
-  });
-  const reportDragError = useEffectEvent((reason: unknown) => notify(`APK 拖拽不可用：${message(reason)}`));
-  useEffect(() => {
-    if (!isTauri()) return;
-    let active = true;
-    const listener = getCurrentWebview().onDragDropEvent(({ payload }) => { if (active) handleDrag(payload); });
-    void listener.catch((reason) => { if (active) reportDragError(reason); });
-    return () => { active = false; void listener.then((unlisten) => unlisten()).catch(() => undefined); };
-  }, []);
   return <>
     <Heading title="设备应用" description={`管理 ${device.name} 上的应用`}>
       <Button icon={RefreshCw} disabled={pending} onClick={refresh}>刷新</Button>
     </Heading>
-    <button ref={dropZone} type="button" className="apk-drop" data-dragging={dragging} disabled={Boolean(working)}
-      aria-busy={working === "preview" || working === "install"} onClick={() => void selectApk()}>
+    <button type="button" className="apk-drop" data-dragging={dragging} disabled={Boolean(working)}
+      aria-busy={working === "preview" || working === "install"}
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = working || operations || preview ? "none" : "copy";
+        setDragging(event.dataTransfer.dropEffect === "copy");
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+      }}
+      onDrop={event => {
+        event.preventDefault();
+        setDragging(false);
+        const files = event.dataTransfer.files;
+        if (files.length !== 1 || !/\.apk$/i.test(files[0].name)) { notify("每次请拖入一个 APK 文件"); return; }
+        void selectApk(files[0]);
+      }} onClick={() => void selectApk()}>
       <PackagePlus size={22} aria-hidden="true" />
-      <span><strong>{working === "preview" ? "正在读取 APK…" : "安装 APK"}</strong>
-        <small>{working === "preview" ? "正在检查目标设备。如已有同包名应用，将传输 APK 以核对签名。" : dragging ? "松开后预览 APK" : "拖拽一个 APK 到这里，或点击选择文件"}</small></span>
+      <span><strong>{working === "preview" ? "正在读取 APK…" : working === "install" ? "正在安装…" : "安装 APK"}</strong>
+        <small>{dragging ? "松开以安装 APK" : "拖入或点击选择 APK。新应用直接安装，已有同包名应用时先确认版本。"}</small></span>
     </button>
     <div className="filters">
       <label className="search-box"><Search size={16} /><input aria-label="搜索应用" placeholder="查找应用或包名" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
       <select aria-label="应用范围" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="launchable">可启动应用</option><option value="user">第三方应用</option><option value="all">全部应用</option></select>
+      <Pager model={pages} label="应用列表" />
     </div>
     {error && <ErrorLine>{visible.length ? "应用列表刷新失败，以下是上次读取的结果。" : "应用列表读取失败。"} <code>{error}</code></ErrorLine>}
     {!error && metadataError && <div className="error-line"><Info size={16} aria-hidden="true" />
@@ -264,7 +290,7 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
     </div>}
     <section className="panel table-panel">
       <table><thead><tr><th scope="col">应用 / 包名</th><th scope="col">版本</th><th scope="col">类别</th><th scope="col" className="row-actions">操作</th></tr></thead>
-        <tbody>{visible.map(({ app, name, details }) => <tr key={app.package}>
+        <tbody>{visible.slice(pages.start, pages.end).map(({ app, name, details }) => <tr key={app.package}>
           <td><div className="label-cell"><AppIcon png={details?.png ?? undefined} /><div><strong>{name}</strong>{name !== app.package && <code>{app.package}</code>}</div></div></td>
           <td className="app-version">{details?.version_name ?? (details?.version_code ? `代码 ${details.version_code}` : "—")}</td>
           <td><div className="actions"><Badge>{app.system ? "系统" : "第三方"}</Badge>{!app.enabled && <Badge tone="warning">已停用</Badge>}</div></td>
@@ -362,6 +388,7 @@ export function Connect({ devices, notify, refresh, close }: { devices: Device[]
     }
   }
 
+  const pages = usePages(services?.length ?? 0, mode, 4);
   const connectionFeedback = feedback && (feedback.ok ? <div className="notice" role="status">{feedback.text}</div> : <ErrorLine>{feedback.text}</ErrorLine>);
   return <Modal title="连接设备" description="使用 USB 或局域网连接安卓设备" close={close} dismissible={mode !== "connect" || !busy}>
     <div className="dialog-tabs">
@@ -375,8 +402,8 @@ export function Connect({ devices, notify, refresh, close }: { devices: Device[]
       <div className="notice"><Info size={16} /><span>列表自动刷新。首次配对时，请在安卓设备上打开「使用配对码配对设备」。</span></div>
       {discoveryError ? <ErrorLine>{discoveryError}</ErrorLine> : !services ? <p role="status" className="muted">正在发现局域网 ADB 设备…</p> :
         services.length === 0 ? <Empty icon={Wifi} title="暂未发现设备"><p>请确认设备已开启无线调试，且和电脑在同一局域网。</p></Empty> :
-        <ul className="lan-services" aria-label="发现的局域网设备">
-          {services.map((service) => {
+        <><Pager model={pages} label="发现的设备" /><ul className="lan-services" aria-label="发现的局域网设备">
+          {services.slice(pages.start, pages.end).map((service) => {
             const pairing = service.kind === "pair";
             const connected = !pairing && devices.some((device) => device.state === "device" &&
               (device.target.serial === service.address ||
@@ -389,7 +416,7 @@ export function Connect({ devices, notify, refresh, close }: { devices: Device[]
                 onClick={() => selectService(service)}>{connected ? "已连接" : pairing ? "配对" : "连接"}</Button>
             </li>;
           })}
-        </ul>}
+        </ul></>}
       {busy && <p className="muted" role="status">正在连接设备…</p>}
       {connectionFeedback}
     </div> : <form className="dialog-body" onSubmit={start}>

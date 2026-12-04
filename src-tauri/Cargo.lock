@@ -4,11 +4,12 @@ version = 4
 
 [[package]]
 name = "adbtool"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "apk-info-axml",
  "open",
  "reqwest",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

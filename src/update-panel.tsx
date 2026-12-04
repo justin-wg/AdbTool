@@ -7,10 +7,10 @@ import { Button, ErrorLine, Modal } from "./ui";
 const releasePage = "https://github.com/justin-wg/AdbTool/releases/latest";
 type Asset = { name: string; size: number };
 type Offer = { tag: string; assets: Asset[] };
-type Status = "checking" | "current" | "available" | "downloading" | "saved" | "error";
+type Status = "checking" | "current" | "available" | "downloading" | "installing" | "saved" | "error";
 
 function packageLabel(name: string) {
-  if (name.endsWith(".dmg")) return "macOS 磁盘映像";
+  if (name.endsWith(".dmg")) return "下载、安装并重启";
   return name.endsWith("-setup.exe") ? "Windows 安装版" : "Windows 单文件版";
 }
 
@@ -55,9 +55,13 @@ export function UpdatePanel({ version }: { version: string }) {
     setStatus("downloading");
     try {
       const progress = new Channel<number>();
-      progress.onmessage = setPercent;
+      const automatic = asset.name.endsWith(".dmg");
+      progress.onmessage = value => {
+        setPercent(value);
+        if (automatic && value === 100) setStatus("installing");
+      };
       setSaved(await request<string>("download_update", { tag: offer.tag, name: asset.name, progress }));
-      setStatus("saved");
+      setStatus(automatic ? "installing" : "saved");
     } catch (e) { fail(e); }
     finally { busy.current = false; }
   }
@@ -73,7 +77,7 @@ export function UpdatePanel({ version }: { version: string }) {
 
   const caption = status === "available" ? `有新版本 ${offer?.tag}`
     : status === "error" ? "更新失败" : status === "downloading" ? `下载中 ${percent}%`
-    : status === "saved" ? "更新包已下载" : "检查更新";
+    : status === "installing" ? "正在安装更新" : status === "saved" ? "更新包已下载" : "检查更新";
   return <>
     <button type="button" className="update-entry" onClick={() => { setOpen(true); if (status === "current") void check(); }}>
       ADB 工具集 {version && `v${version}`} · {caption}
@@ -89,9 +93,9 @@ export function UpdatePanel({ version }: { version: string }) {
           {status === "current" && "当前已是最新版本。"}
           {offer && status !== "saved" && <strong>可用版本 {offer.tag}</strong>}
           {status === "downloading" && <div>正在下载 {percent}%<progress max={100} value={percent} /></div>}
+          {status === "installing" && <p>正在校验并安装更新，完成后会自动重新打开应用。</p>}
           {status === "saved" && <><strong>更新包已下载并通过 SHA-256 校验</strong><p className="update-path">{saved}</p>
-            <p>{saved.endsWith(".dmg") ? "打开磁盘映像，退出当前应用后将新版本拖入「应用程序」。"
-              : /-setup(?: \(\d+\))?\.exe$/i.test(saved) ? "退出当前应用，再运行下载的安装程序。" : "退出当前应用，再用下载的 EXE 替换旧文件。"}</p></>}
+            <p>{/-setup(?: \(\d+\))?\.exe$/i.test(saved) ? "退出当前应用，再运行下载的安装程序。" : "退出当前应用，再用下载的 EXE 替换旧文件。"}</p></>}
         </div>
         {error && <ErrorLine>{error}</ErrorLine>}
         {status === "error" && fallback()}
@@ -101,7 +105,7 @@ export function UpdatePanel({ version }: { version: string }) {
               {packageLabel(asset.name)} · {(asset.size / 1048576).toFixed(1)} MiB
             </Button>)}
           {status === "saved" && <Button icon={FolderOpen} onClick={() => void request("open_downloads").catch(e => setError(message(e)))}>打开下载文件夹</Button>}
-          {status !== "checking" && status !== "downloading" && <Button icon={RefreshCw} onClick={() => void check()}>重新检查</Button>}
+          {status !== "checking" && status !== "downloading" && status !== "installing" && <Button icon={RefreshCw} onClick={() => void check()}>重新检查</Button>}
         </div>
       </div>
     </Modal>}

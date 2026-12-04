@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, ChartBar, CircleCheck, Download, File as FileIcon, Folder, FolderOpen, FolderPlus, House, LayoutGrid, Link, List, Pencil, RefreshCw, Shield, Table2, Trash2, Upload } from "lucide-react";
 import { bytes, message, remoteJoin, request, type Device, type DeviceInfo, type Entry } from "./adb";
-import { Badge, Button, Empty, ErrorLine, Heading, Modal } from "./ui";
+import { Badge, Button, Empty, ErrorLine, Heading, Modal, Pager, usePages } from "./ui";
 import { StorageAnalysis } from "./storage-analysis";
 
 interface Task {
@@ -57,7 +57,11 @@ export function Files({ device, permission, transfers, notify }: {
   const [name, setName] = useState("");
   const [operationError, setOperationError] = useState("");
   const [busy, setBusy] = useState(false);
-  const entry = entries.find((item) => item.name === selected);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const pages = usePages(entries.length, JSON.stringify([path, view]), view === "grid" ? 12 : 7, view === "grid" ? 5 : 4);
+  const queuePages = usePages(transfers.tasks.length, String(queueOpen), 4);
+  const shown = entries.slice(pages.start, pages.end);
+  const entry = shown.find((item) => item.name === selected);
 
   useEffect(() => {
     if (analysis) return;
@@ -163,6 +167,7 @@ export function Files({ device, permission, transfers, notify }: {
 
   return <>
     <Heading title="设备文件" description={`浏览和传输 ${device.name} 上的文件`}>
+      <Button onClick={() => setQueueOpen(true)}>传输队列{transfers.tasks.length > 0 && `（${transfers.tasks.length}）`}</Button>
       <Button icon={ChartBar} onClick={() => { setMenu(undefined); setAnalysis(true); }}>存储分析</Button>
       <Button icon={FolderPlus} onClick={() => action("new_folder")} disabled={loading}>新建文件夹</Button>
       <Button icon={Upload} variant="primary" disabled={loading} onClick={() => void transfer("upload")}>上传文件</Button>
@@ -176,15 +181,16 @@ export function Files({ device, permission, transfers, notify }: {
           <input aria-label="设备路径" value={address} onChange={(event) => setAddress(event.target.value)} />
           <Button type="submit">前往</Button><Button icon={RefreshCw} aria-label="刷新目录" onClick={() => setReload((i) => i + 1)} disabled={loading} />
         </form>
-        <div className="file-view-controls" role="group" aria-label="文件视图">{views.map(([value, label, Icon]) =>
+        <div className="list-toolbar"><div className="file-view-controls" role="group" aria-label="文件视图">{views.map(([value, label, Icon]) =>
           <Button key={value} icon={Icon} aria-pressed={view === value} onClick={() => { setView(value); setMenu(undefined); }}>{label}</Button>)}</div>
+        <Pager model={pages} label="当前目录" /></div>
         {error && <ErrorLine>{error}</ErrorLine>}
         <section className="panel table-panel file-surface" tabIndex={0} aria-label="当前目录文件"
           onContextMenu={pointerContext} onKeyDown={(event) => keyboardContext(event)}>
-          {view === "grid" ? <ul className="file-grid">{entries.map((item) => <li key={item.name}
+          {view === "grid" ? <ul className="file-grid">{shown.map((item) => <li key={item.name}
             onContextMenu={(event) => pointerContext(event, item)}>{fileButton(item, true)}</li>)}</ul> :
             <table><thead><tr><th scope="col">名称</th>{view === "details" && <th scope="col">修改时间</th>}<th scope="col">大小</th></tr></thead>
-              <tbody>{entries.map((item) => <tr key={item.name} data-selected={selected === item.name} onContextMenu={(event) => pointerContext(event, item)}>
+              <tbody>{shown.map((item) => <tr key={item.name} data-selected={selected === item.name} onContextMenu={(event) => pointerContext(event, item)}>
                 <td>{fileButton(item)}</td>
                 {view === "details" && <td className="file-date">{item.modified ? new Date(item.modified * 1000).toLocaleString("zh-CN", { hour12: false }) : "—"}</td>}
                 <td>{item.kind === "dir" ? "—" : bytes(item.size)}</td>
@@ -202,18 +208,20 @@ export function Files({ device, permission, transfers, notify }: {
           </div>
         </div>
       </div>
-      <aside className="panel transfer-panel">
-        <h3>传输队列 <Badge tone="accent">{transfers.tasks.filter((item) => item.state === "active").length} 项进行中</Badge></h3>
+    </div>
+    {queueOpen && <Modal title="传输队列" close={() => setQueueOpen(false)}>
+      <div className="dialog-body transfer-panel"><Pager model={queuePages} label="传输任务" />
+        <h3><Badge tone="accent">{transfers.tasks.filter((item) => item.state === "active").length} 项进行中</Badge></h3>
         {transfers.tasks.length === 0 && <p className="muted">上传和下载任务会显示在这里。</p>}
-        {transfers.tasks.map((item) => <div key={item.id} className="transfer-item">
+        {transfers.tasks.slice(queuePages.start, queuePages.end).map((item) => <div key={item.id} className="transfer-item">
           <strong>{item.state === "done" ? <CircleCheck size={16} /> : item.direction === "download" ? <Download size={16} /> : <Upload size={16} />}{item.name}</strong>
           <small>{item.device} · {item.direction === "download" ? "下载" : "上传"} · {item.state === "active" ? "传输中" : item.state === "done" ? "已完成" : "失败"}</small>
           {item.state === "active" && <progress aria-label={`${item.name} 传输进度`} value={item.total ? item.bytes : undefined} max={item.total || 1} />}
           {item.error && <span className="transfer-error">{item.error}</span>}
         </div>)}
         <footer><Shield size={15} />{permission && permission !== "shell" ? "Root · 当前授权" : "Shell · 当前权限"}</footer>
-      </aside>
-    </div>
+      </div>
+    </Modal>}
     {menu && createPortal(<div className="file-context panel" ref={menuRef} role="group" aria-label="文件右键操作" style={{ left: menu.x, top: menu.y }}>
       {menu.entry ? <>
         {menu.entry.kind === "dir" && <Button icon={FolderOpen} variant="ghost" onClick={() => navigate(remoteJoin(path, menu.entry!.name))}>打开文件夹</Button>}

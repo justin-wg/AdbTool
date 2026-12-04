@@ -361,4 +361,10 @@ function Popup({ params }: { params: URLSearchParams }) {
 
 const query = new URLSearchParams(location.search);
 document.addEventListener("contextmenu", (event) => event.preventDefault());
+for (const event of ["dragover", "drop"] as const) {
+  window.addEventListener(event, e => {
+    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+  });
+}
+
 createRoot(document.getElementById("root")!).render(query.has("mirror") ? <Popup params={query} /> : <App />);

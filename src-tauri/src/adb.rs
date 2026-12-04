@@ -1122,7 +1122,11 @@ pub async fn launch_app(target: Target, component: String) -> Result<(), String>
     }
 }
 
-pub(crate) async fn install_apk(target: Target, path: PathBuf) -> Result<String, String> {
+pub(crate) async fn install_apk(
+    target: Target,
+    path: PathBuf,
+    replace: bool,
+) -> Result<String, String> {
     if !path.is_file()
         || !path
             .extension()
@@ -1132,7 +1136,23 @@ pub(crate) async fn install_apk(target: Target, path: PathBuf) -> Result<String,
         return Err("请选择一个有效的 APK 文件".into());
     }
     let mut process = command(Some(&target))?;
-    process.args(["install", "-r"]).arg(path);
+    process.arg("install");
+    if replace {
+        process.arg("-r");
+    } else {
+        // Older package managers require -r to replace; newer ones expose -R to forbid it.
+        let help = shell(&target, false, "pm help").await?;
+        let help = format!("{}\n{}", help.text, help.error);
+        let legacy = help.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("-r:")
+                .is_some_and(|arg| arg.contains("replace") || arg.contains("reinstall"))
+        });
+        if !legacy || help.lines().any(|l| l.trim_start().starts_with("-R:")) {
+            process.arg("-R");
+        }
+    }
+    process.arg(path);
     let result = output(process, Duration::from_secs(300)).await?.checked();
     match result {
         Ok(text) if text.lines().any(|line| line.trim() == "Success") => Ok("APK 已安装".into()),
@@ -1240,7 +1260,8 @@ mod tests {
 
     #[test]
     fn signature_rejection_preserves_the_android_error() {
-        let conflict = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package signatures do not match]";
+        let conflict =
+            "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package signatures do not match]";
         let shown = apk_install_error(conflict);
         assert!(shown.starts_with(conflict) && shown.contains("先备份"));
         let other = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]";

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowUp, ChartBar, Eraser, File, Folder, FolderOpen, Link, RefreshCw, Search } from "lucide-react";
 import { appLabel, bytes, message, remoteJoin, request, type AppStorage, type Device, type DeviceInfo } from "./adb";
 import { ClearAppData } from "./app-operations";
-import { Button, Empty, ErrorLine, Heading } from "./ui";
+import { Button, Empty, ErrorLine, Heading, Pager, usePages } from "./ui";
 
 interface DirectoryUsage { name: string; kind: "dir" | "file" | "link"; bytes: number | null; partial: boolean }
 interface ApplicationUsage extends AppStorage { package: string; label: string }
@@ -44,6 +44,7 @@ export function StorageAnalysis({ device, permission, initialPath, close, browse
   const incomplete = directories.filter((item) => item.partial || item.bytes == null).length;
   const appSearch = query.trim().toLowerCase();
   const visibleApps = apps?.items.filter((item) => `${item.label} ${item.package}`.toLowerCase().includes(appSearch)) ?? [];
+  const pages = usePages(mode === "folders" ? directories.length : visibleApps.length, JSON.stringify([mode, path, appSearch]));
   const hasRows = mode === "folders" ? directories.length > 0 : visibleApps.length > 0;
 
   return <>
@@ -71,9 +72,10 @@ export function StorageAnalysis({ device, permission, initialPath, close, browse
     {error && <ErrorLine>{error}</ErrorLine>}
     {loading && <Empty icon={ChartBar} title={mode === "folders" ? "正在扫描目录" : "正在统计应用占用"}><p>读取时间取决于项目数量和设备速度。</p></Empty>}
     {!loading && !error && !hasRows && <Empty icon={ChartBar} title={mode === "folders" ? "目录没有可列出的项目" : "没有匹配的应用统计"} />}
+    {!loading && !error && <Pager model={pages} label="空间统计" />}
     {!loading && !error && hasRows && <section className="panel table-panel storage-results">
       {mode === "folders" ? <table><thead><tr><th scope="col">名称</th><th scope="col">占用</th><th scope="col">占已统计空间</th></tr></thead>
-        <tbody>{directories.map((item) => {
+        <tbody>{directories.slice(pages.start, pages.end).map((item) => {
           const Icon = item.kind === "dir" ? Folder : item.kind === "link" ? Link : File;
           return <tr key={item.name}>
             <td>{item.kind === "dir" ? <button type="button" className="file-name" onClick={() => navigate(remoteJoin(path, item.name))}><Icon size={16} /><span>{item.name}</span></button>
@@ -83,7 +85,7 @@ export function StorageAnalysis({ device, permission, initialPath, close, browse
           </tr>;
         })}</tbody>
       </table> : <table><thead><tr><th scope="col">应用 / 包名</th><th scope="col">应用</th><th scope="col">数据（不含缓存）</th><th scope="col">缓存</th><th scope="col">总占用</th><th scope="col" className="row-actions">操作</th></tr></thead>
-        <tbody>{visibleApps.map((item) => {
+        <tbody>{visibleApps.slice(pages.start, pages.end).map((item) => {
           const name = appLabel(item.package, item.label);
           return <tr key={item.package}><td><div className="label-cell"><div><strong>{name}</strong>{name !== item.package && <code>{item.package}</code>}</div></div></td>
             <td>{bytes(item.app_bytes)}</td><td>{bytes(item.data_bytes)}</td><td>{bytes(item.cache_bytes)}</td><td><strong>{bytes(item.total_bytes)}</strong></td>

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { ChevronDown, CircleAlert, Monitor, Moon, Palette, Sun, X, type LucideIcon } from "lucide-react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Monitor, Moon, Palette, Sun, X, type LucideIcon } from "lucide-react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
 
@@ -32,7 +32,7 @@ export function ErrorLine({ children }: { children: ReactNode }) {
 
 export function Modal({ title, description, close, children, dismissible = true }: { title: string; description?: string; close: () => void; children: ReactNode; dismissible?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const titleId = "dialog-title";
+  const titleId = useId();
   useEffect(() => { ref.current?.showModal(); }, []);
   return <dialog ref={ref} className="dialog" aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); if (dismissible) close(); }}>
     <header className="dialog-heading">
@@ -117,4 +117,45 @@ export function Appearance({ theme, change }: ReturnType<typeof useTheme>) {
       <small>主题会同步应用到主窗口和应用弹窗。</small>
     </div>}
   </div>;
+}
+
+export function Sections<T extends string>({ label, options, value, change }: {
+  label: string; options: readonly T[]; value: T; change: (value: T) => void;
+}) {
+  return <div className="section-switch" role="group" aria-label={label}>
+    {options.map(option => <Button key={option} aria-pressed={value === option} onClick={() => change(option)}>{option}</Button>)}
+  </div>;
+}
+
+const compactHeight = window.matchMedia("(max-height: 700px)");
+function subscribeHeight(change: () => void) {
+  compactHeight.addEventListener("change", change);
+  return () => compactHeight.removeEventListener("change", change);
+}
+
+export function usePages(count: number, scope: string, regularSize = 5, compactSize = 3) {
+  const compact = useSyncExternalStore(subscribeHeight, () => compactHeight.matches);
+  const size = compact ? compactSize : regularSize;
+  const [position, setPosition] = useState({ scope, page: 1 });
+  const pages = Math.max(1, Math.ceil(count / size));
+  const page = Math.min(pages, position.scope === scope ? position.page : 1);
+  // Reset on a new search or directory even if the previous one is visited again.
+  if (position.scope !== scope || page !== position.page) setPosition({ scope, page });
+  return { start: (page - 1) * size, end: page * size, page, pages,
+    go: (next: number) => setPosition({ scope, page: Math.max(1, Math.min(next, pages)) }) };
+}
+
+export function Pager({ model, label }: { model: ReturnType<typeof usePages>; label: string }) {
+  if (model.pages < 2) return null;
+  return <nav className="pager" aria-label={label}>
+    <Button icon={ChevronLeft} title="上一页" aria-label={label + "上一页"} disabled={model.page === 1} onClick={() => model.go(model.page - 1)} />
+    <div className="pager-position"><input key={model.page} title="输入页码，按回车跳转" onFocus={e => e.currentTarget.select()} style={{ width: `calc(${String(model.pages).length}ch + 12px)` }} aria-label={label + "页码"} type="number" min={1} max={model.pages} defaultValue={model.page}
+      onBlur={e => { const n = e.currentTarget.valueAsNumber; if (Number.isInteger(n)) model.go(n);
+        e.currentTarget.value = String(Number.isInteger(n) ? Math.max(1, Math.min(model.pages, n)) : model.page); }}
+      onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} />
+      <span className="pager-separator" aria-hidden="true">/</span>
+      <span aria-label={`共 ${model.pages} 页`}>{model.pages}</span>
+    </div>
+    <Button icon={ChevronRight} title="下一页" aria-label={label + "下一页"} disabled={model.page === model.pages} onClick={() => model.go(model.page + 1)} />
+  </nav>;
 }

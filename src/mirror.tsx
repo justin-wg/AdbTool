@@ -473,7 +473,7 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
     </div>
     {!overlay && <footer className="mirror-status"><span><Keyboard size={15} />鼠标与键盘控制</span><code>{frameStatus}</code></footer>}
     {draftQuality && <Modal title="投屏画质" description={playing ? "应用后会自动重新连接投屏。" : "设置用于下一次投屏。"} close={() => setDraftQuality(undefined)}>
-      <form className="dialog-body" onSubmit={applyQuality}>
+      <form className="dialog-body quality-form" onSubmit={applyQuality}>
         <div className="actions" aria-label="画质预设">
           <Button onClick={() => setDraftQuality({ maxSize: 720, videoBitRate: 1_000_000, maxFps: 24 })}>弱网</Button>
           <Button onClick={() => setDraftQuality({ maxSize: 1280, videoBitRate: 3_000_000, maxFps: 30 })}>均衡</Button>

@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{Read, Seek},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -18,7 +18,7 @@ const RESOURCES: &str = "resources.arsc";
 
 #[derive(Serialize)]
 pub struct ApkPreview {
-    device_check: Option<crate::apk_signing::DeviceCheck>,
+    installed_version: Option<crate::apk_device::InstalledVersion>,
     file_name: String,
     size: u64,
     sha256: String,
@@ -55,10 +55,20 @@ struct StagedApk {
     _directory: TempDir,
     path: PathBuf,
     target: Target,
+    replace: bool,
     install_block: Option<String>,
 }
 
+struct DroppedApk {
+    file: File,
+    directory: TempDir,
+    name: String,
+    length: u64,
+    written: u64,
+}
+
 struct Pending {
+    drop_input: Option<DroppedApk>,
     token: String,
     staged: Option<StagedApk>,
 }
@@ -66,37 +76,123 @@ struct Pending {
 #[derive(Default)]
 pub struct ApkInstallState(Mutex<Option<Pending>>);
 
-#[tauri::command]
-pub async fn inspect_apk(
-    state: State<'_, ApkInstallState>,
-    target: Target,
-    path: PathBuf,
-    token: String,
-) -> Result<ApkPreview, String> {
-    target.validate()?;
+fn validate_token(token: &str) -> Result<(), String> {
     if token.is_empty()
         || token.len() > 64
         || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
     {
         return Err("预览编号无效".into());
     }
-    *state.0.lock().map_err(|e| e.to_string())? = Some(Pending {
-        token: token.clone(),
-        staged: None,
+    Ok(())
+}
+
+#[tauri::command]
+pub fn begin_apk_drop(
+    state: State<'_, ApkInstallState>,
+    token: String,
+    name: String,
+    size: u64,
+) -> Result<(), String> {
+    validate_token(&token)?;
+    if !name.to_ascii_lowercase().ends_with(".apk") || size == 0 {
+        return Err("请选择一个有效的 APK 文件".into());
+    }
+    let directory = staging_directory()?;
+    let file = File::create_new(directory.path().join("app.apk")).map_err(|e| e.to_string())?;
+    let drop_input = Some(DroppedApk {
+        directory,
+        file,
+        name,
+        length: size,
+        written: 0,
     });
-    let result = tauri::async_runtime::spawn_blocking(move || stage_apk(&path, target))
-        .await
-        .map_err(|error| format!("APK 预览任务未完成 · {error}"))
-        .and_then(|result| result);
-    let result = match result {
-        Ok((mut preview, staged)) => {
-            preview.device_check = Some(
-                crate::apk_signing::check(&staged.target, &preview.package, &staged.path).await,
-            );
-            Ok((preview, staged))
-        }
-        Err(error) => Err(error),
+    *state.0.lock().map_err(|e| e.to_string())? = Some(Pending {
+        token,
+        staged: None,
+        drop_input,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn append_apk_drop(
+    state: State<'_, ApkInstallState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let token = request
+        .headers()
+        .get("x-apk-token")
+        .and_then(|s| s.to_str().ok());
+    let offset = request
+        .headers()
+        .get("x-apk-offset")
+        .and_then(|s| s.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("APK 数据块无效".into());
     };
+    let mut state = state.0.lock().map_err(|e| e.to_string())?;
+    let input = state
+        .as_mut()
+        .filter(|p| Some(p.token.as_str()) == token)
+        .and_then(|p| p.drop_input.as_mut())
+        .ok_or("APK 拖放已取消")?;
+    if offset != Some(input.written) || bytes.len() as u64 > input.length - input.written {
+        return Err("APK 数据块的位置或长度无效".into());
+    }
+    input.file.write_all(bytes).map_err(|e| e.to_string())?;
+    input.written += bytes.len() as u64;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn inspect_apk(
+    state: State<'_, ApkInstallState>,
+    target: Target,
+    path: Option<PathBuf>,
+    token: String,
+) -> Result<ApkPreview, String> {
+    target.validate()?;
+    validate_token(&token)?;
+    let dropped = {
+        let mut state = state.0.lock().map_err(|e| e.to_string())?;
+        if path.is_some() {
+            *state = Some(Pending {
+                token: token.clone(),
+                staged: None,
+                drop_input: None,
+            });
+            None
+        } else {
+            Some(
+                state
+                    .as_mut()
+                    .filter(|p| p.token == token)
+                    .and_then(|p| p.drop_input.take())
+                    .ok_or("APK 拖放已取消")?,
+            )
+        }
+    };
+    let result = async {
+        let (mut preview, mut staged) =
+            tauri::async_runtime::spawn_blocking(move || match (path, dropped) {
+                (Some(path), _) => stage_apk(&path, target),
+                (_, Some(input)) if input.length == input.written => {
+                    drop(input.file);
+                    inspect_staged(input.directory, input.name, input.length, target)
+                }
+                _ => Err("APK 文件未完整接收".into()),
+            })
+            .await
+            .map_err(|e| format!("APK 读取任务未完成 · {e}"))??;
+        preview.installed_version =
+            crate::apk_device::installed_version(&staged.target, &preview.package)
+                .await
+                .map_err(|e| format!("无法确认设备上是否已有同包名应用 · {e}"))?;
+        staged.replace = preview.installed_version.is_some();
+        Ok((preview, staged))
+    }
+    .await;
     let mut pending = state.0.lock().map_err(|e| e.to_string())?;
     let current = pending
         .as_mut()
@@ -132,7 +228,7 @@ pub async fn install_apk(
         let mut pending = state.0.lock().map_err(|e| e.to_string())?;
         take_staged(&mut pending, &token)?
     };
-    let result = adb::install_apk(staged.target.clone(), staged.path.clone()).await;
+    let result = adb::install_apk(staged.target.clone(), staged.path.clone(), staged.replace).await;
     let mut pending = state.0.lock().map_err(|e| e.to_string())?;
     if let Some(current) = pending.as_mut().filter(|value| value.token == token) {
         if result.is_err() {
@@ -175,6 +271,13 @@ fn stage_apk(path: &Path, target: Target) -> Result<(ApkPreview, StagedApk), Str
         .ok_or("APK 文件名无效")?
         .to_string_lossy()
         .into_owned();
+    let directory = staging_directory()?;
+    let staged_path = directory.path().join("app.apk");
+    let size = fs::copy(path, &staged_path).map_err(|e| format!("无法读取 APK · {e}"))?;
+    inspect_staged(directory, file_name, size, target)
+}
+
+fn staging_directory() -> Result<TempDir, String> {
     let mut temp = tempfile::Builder::new();
     temp.prefix("adbtool-apk-");
     #[cfg(unix)]
@@ -182,11 +285,17 @@ fn stage_apk(path: &Path, target: Target) -> Result<(ApkPreview, StagedApk), Str
         use std::os::unix::fs::PermissionsExt;
         temp.permissions(fs::Permissions::from_mode(0o700));
     }
-    let directory = temp
-        .tempdir()
-        .map_err(|e| format!("无法准备安装文件 · {e}"))?;
+    temp.tempdir()
+        .map_err(|e| format!("无法准备安装文件 · {e}"))
+}
+
+fn inspect_staged(
+    directory: TempDir,
+    file_name: String,
+    size: u64,
+    target: Target,
+) -> Result<(ApkPreview, StagedApk), String> {
     let staged_path = directory.path().join("app.apk");
-    let size = fs::copy(path, &staged_path).map_err(|e| format!("无法读取 APK · {e}"))?;
     let preview = read_apk(&staged_path, file_name, size)?;
     let install_block = preview.install_block.clone();
     Ok((
@@ -195,6 +304,7 @@ fn stage_apk(path: &Path, target: Target) -> Result<(ApkPreview, StagedApk), Str
             _directory: directory,
             path: staged_path,
             target,
+            replace: false,
             install_block,
         },
     ))
@@ -416,7 +526,7 @@ fn read_apk(path: &Path, file_name: String, size: u64) -> Result<ApkPreview, Str
     .map_err(|e| format!("无法计算 APK 摘要 · {e}"))?;
 
     Ok(ApkPreview {
-        device_check: None,
+        installed_version: None,
         file_name,
         size,
         sha256: format!("{:x}", checksum.finalize()),
@@ -460,9 +570,11 @@ mod tests {
             _directory: directory,
             path: path.clone(),
             target: target(),
+            replace: false,
             install_block: None,
         };
         let mut pending = Some(Pending {
+            drop_input: None,
             token: "abc".into(),
             staged: Some(staged),
         });
