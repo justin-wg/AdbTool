@@ -11,6 +11,8 @@ AdbTool's original source is licensed under [GPL-3.0-only](../LICENSE). The tabl
 | Android Platform-Tools | The macOS build includes adb 37.0.3. The Windows executable embeds adb 37.0.1, AdbWinApi.dll and AdbWinUsbApi.dll. Each build includes the upstream NOTICE.txt. The Android SDK agreement addresses redistribution and separately licensed open-source components in sections 3.4 and 3.5. [Platform-Tools terms](https://developer.android.com/tools/releases/platform-tools) · [AOSP Windows USB library definitions](https://android.googlesource.com/platform/development/+/3d6df7c6248470ced971787a888c60d9c0014b19/host/windows/Android.bp) |
 | WebView2 | The Windows build uses the system WebView2 Runtime and statically links Microsoft's x64 loader through webview2-com-sys 0.39.1. The loader matches the one in Microsoft.Web.WebView2 1.0.3800.47. The SDK package contains Microsoft's BSD three-clause license and a third-party NOTICE.txt. [Microsoft SDK package](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47) · [Microsoft distribution guide](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) |
 
+Local MP4 recording in v0.1.30 uses mp4 0.14.0 by Alfred Gutierrez under the MIT license. [Bundled license](../public/vendor/LICENSE-mp4.txt)
+
 ## Binary distribution
 
 The v0.1.25 release predates the project's GPL declaration. Its published materials include the application sources and build scripts, the scrcpy license and the ADB notices. A complete set of attributions for embedded components and their corresponding source or relinking materials still needs to be assembled for GPL binary distribution.

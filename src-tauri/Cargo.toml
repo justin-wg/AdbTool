@@ -1,6 +1,6 @@
 [package]
 name = "adbtool"
-version = "0.1.29"
+version = "0.1.30"
 description = "ADB desktop toolkit"
 edition = "2021"
 license = "GPL-3.0-only"
@@ -23,6 +23,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 tokio-util = "0.7"
 url = "2"
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
+mp4 = "0.14"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1", features = ["fs"] }

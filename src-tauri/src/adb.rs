@@ -46,6 +46,7 @@ pub struct Device {
     name: String,
     state: String,
     connection: &'static str,
+    endpoint: Option<String>,
     product: Option<String>,
 }
 
@@ -204,6 +205,10 @@ fn parse_devices(text: &str, server_port: u16) -> Vec<Device> {
                 "USB"
             };
             Some(Device {
+                endpoint: serial
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .map(|address| address.to_string()),
                 name: attribute("model:")
                     .map(|value| value.replace('_', " "))
                     .unwrap_or_else(|| serial.clone()),
@@ -233,15 +238,69 @@ pub struct Devices {
     server_port: u16,
 }
 
+fn attach_mdns_endpoints(devices: &mut [Device], port: u16, text: &str) {
+    for service in parse_mdns_services(text, port).filter(|s| s.kind != "pair") {
+        let kind = if service.kind == "wireless" {
+            "_adb-tls-connect._tcp"
+        } else {
+            "_adb._tcp"
+        };
+        let serial = format!("{}.{kind}", service.name);
+        for d in devices.iter_mut().filter(|d| {
+            d.target.server_port == port
+                && d.target
+                    .serial
+                    .trim_end_matches('.')
+                    .trim_end_matches(".local")
+                    == serial
+        }) {
+            d.endpoint = Some(service.address.clone());
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn devices() -> Result<Devices, String> {
     let adb_version = adb_service::client_version().await?.label.clone();
     let servers = adb_service::discover().await?;
+    let mut devices: Vec<_> = servers
+        .into_iter()
+        .flat_map(|(port, list)| parse_devices(&list, port))
+        .collect();
+    if devices
+        .iter()
+        .any(|d| d.connection == "Wi-Fi" && d.target.serial.contains("._adb"))
+    {
+        if let Ok(lists) = adb_service::mdns_services().await {
+            for (port, text) in lists {
+                attach_mdns_endpoints(&mut devices, port, &text);
+            }
+        }
+    }
+    let mut lookups = tokio::task::JoinSet::new();
+    for (index, device) in devices.iter().enumerate() {
+        if device.connection == "Wi-Fi"
+            && device.endpoint.is_none()
+            && !device.target.serial.contains("._adb")
+        {
+            let serial = device.target.serial.clone();
+            lookups.spawn(async move {
+                let address = timeout(Duration::from_millis(600), tokio::net::lookup_host(serial))
+                    .await
+                    .ok()?
+                    .ok()?
+                    .next()?;
+                Some((index, address.to_string()))
+            });
+        }
+    }
+    while let Some(result) = lookups.join_next().await {
+        if let Ok(Some((index, address))) = result {
+            devices[index].endpoint = Some(address);
+        }
+    }
     Ok(Devices {
-        devices: servers
-            .into_iter()
-            .flat_map(|(port, list)| parse_devices(&list, port))
-            .collect(),
+        devices,
         adb_version,
         adb_path: adb_service::executable(),
         adb_from_path: adb_service::uses_system_adb(),
@@ -1257,6 +1316,19 @@ pub async fn check_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wifi_sidebar_uses_connect_service_on_its_own_server() {
+        let serial = "adb-phone._adb-tls-connect._tcp.local.";
+        let mut list = parse_devices(&format!("{serial} device transport_id:1"), 5037);
+        list.extend(parse_devices(
+            &format!("{serial} device transport_id:2"),
+            5040,
+        ));
+        attach_mdns_endpoints(&mut list, 5040, "adb-phone _adb-tls-pairing._tcp 192.0.2.7:1234\nadb-phone _adb-tls-connect._tcp [fd00::2]:37377");
+        assert!(list[0].endpoint.is_none());
+        assert_eq!(list[1].endpoint.as_deref(), Some("[fd00::2]:37377"));
+    }
 
     #[test]
     fn signature_rejection_preserves_the_android_error() {

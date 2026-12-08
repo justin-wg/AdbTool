@@ -3,14 +3,17 @@ import { AdbServerClient, type Adb } from "@yume-chan/adb";
 import { AdbScrcpyClient, AdbScrcpyOptions3_3_3 } from "@yume-chan/adb-scrcpy";
 import {
   AndroidKeyCode, AndroidKeyEventAction, AndroidKeyEventMeta, AndroidMotionEventAction,
-  ScrcpyInstanceId, ScrcpyPointerId, type ScrcpyControlMessageWriter,
+  ScrcpyInstanceId, ScrcpyPointerId, type ScrcpyMediaStreamPacket, type ScrcpyControlMessageWriter,
 } from "@yume-chan/scrcpy";
 import { BitmapVideoFrameRenderer, WebCodecsVideoDecoder } from "@yume-chan/scrcpy-decoder-webcodecs";
-import { MaybeConsumable, ReadableStream, WritableStream } from "@yume-chan/stream-extra";
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Bell, Camera, ClipboardPaste, House, Keyboard, Monitor, MoreHorizontal, PanelsTopLeft, Play, Power, RotateCw, SlidersHorizontal, Square, Volume1, Volume2 } from "lucide-react";
+import { MaybeConsumable, ReadableStream, TransformStream, WritableStream } from "@yume-chan/stream-extra";
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Bell, Camera, LayoutGrid, ClipboardPaste, House, Keyboard, Monitor, Video, PanelsTopLeft, Play, Power, RotateCw, SlidersHorizontal, Square, Volume1, Volume2 } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { defaultMirrorQuality, message, mirrorQualityKey, mirrorQualityOptions, readMirrorQuality, request, scrcpyVirtualDisplayId, type FrameSize, type MirrorQuality, type Target } from "./adb";
 import { Badge, Button, Empty, Modal } from "./ui";
+
+import { MirrorRecording, type RecordingStatus } from "./mirror-recording";
+import { MirrorToolbar, type MirrorAction } from "./mirror-toolbar";
 
 const version = "3.3.3";
 const sink = () => new WritableStream<string>({ write() {} });
@@ -78,15 +81,16 @@ async function pushDeviceCode(adb: Adb, name: string, remotePath: string, signal
   await AdbScrcpyClient.pushServer(adb, new ReadableStream<Uint8Array>({ start(c) { c.enqueue(bytes); c.close(); } }), remotePath);
 }
 
-type MirrorSession = { control: ScrcpyControlMessageWriter; decoder: WebCodecsVideoDecoder; back?: () => Promise<void> };
+type MirrorSession = { recording: MirrorRecording; control: ScrcpyControlMessageWriter; decoder: WebCodecsVideoDecoder; back?: () => Promise<void> };
 
 const deviceKeys = [
-  ["返回", ArrowLeft, AndroidKeyCode.AndroidBack], ["Home", House, 3], ["最近任务", PanelsTopLeft, 187],
+  ["返回", ArrowLeft, AndroidKeyCode.AndroidBack], ["主页", House, 3], ["最近任务", PanelsTopLeft, 187],
   ["电源", Power, 26], ["音量加", Volume2, 24], ["音量减", Volume1, 25],
 ] as const;
 
-export function Mirror({ target, packageName, standalone = false, openWindow, popup, notify }: {
-  target: Target; packageName?: string; standalone?: boolean; notify: (text: string) => void;
+export function Mirror({ target, packageName, standalone = false, openWindow, popup, renderLauncher, notify }: {
+  target: Target; packageName?: string; standalone?: boolean; notify: (text: string, recordingPath?: string) => void;
+  renderLauncher?: (close: () => void, started: () => void) => React.ReactNode;
   openWindow?: (frameSize: FrameSize | undefined, pause: () => Promise<void>) => void;
   popup?: { opening: boolean; restore: () => void };
 }) {
@@ -98,7 +102,10 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
   const [generation, setGeneration] = useState(0);
   const [status, setStatus] = useState<"idle" | "starting" | "live" | "error">(standalone ? "starting" : "idle");
   const [error, setError] = useState("");
+  const [recordStatus, setRecordStatus] = useState<RecordingStatus>("idle");
+  const choosingRecording = useRef(false);
   const [more, setMore] = useState(false);
+  const [launcherOpen, setLauncherOpen] = useState(false);
   const [textOpen, setTextOpen] = useState(false);
   const [text, setText] = useState("");
   const [stats, setStats] = useState({ width: 0, height: 0, fps: 0 });
@@ -124,6 +131,8 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
 
   useEffect(() => {
     if (!playing || suspended) return;
+    setRecordStatus("idle");
+    const recording = new MirrorRecording(value => { if (active.current?.recording === recording) setRecordStatus(value); }, notify);
     const previousTeardown = teardown.current;
     const sockets = new AbortController();
     const abortPlayback = new AbortController();
@@ -143,6 +152,8 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
       cleaned = true;
       abortPlayback.abort();
       clearInterval(measuring); clearTimeout(startupTimer);
+      const saved = recording.stop();
+      setRecordStatus("idle");
       active.current = null; fingers.current.clear(); pressed.current.clear();
       decoder?.dispose();
       if (parent) parent.querySelector("canvas")?.remove();
@@ -153,11 +164,12 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
           await adb?.close().catch(() => undefined);
         }
       };
-      teardown.current = new Promise<void>((resolve) => {
+      const disconnected = new Promise<void>((resolve) => {
         const finish = () => { sockets.abort(); resolve(); };
         const fallback = setTimeout(finish, 2000);
         void graceful().catch(() => undefined).finally(() => { clearTimeout(fallback); finish(); });
       });
+      teardown.current = Promise.all([saved, disconnected]).then(() => undefined);
     };
 
     const fail = (reason: unknown) => {
@@ -232,7 +244,7 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
           if (outcome.exitCode !== 0) throw new Error(outcome.stderr.trim() || "独立窗口返回失败");
         } finally { backBusy = false; }
       } : undefined;
-      active.current = { control, decoder, back };
+      active.current = { control, decoder, back, recording };
 
       let previous = 0;
       measuring = setInterval(() => {
@@ -246,7 +258,10 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
         previous = rendered;
       }, 1000);
       void playback.clipboard?.pipeTo(sink(), { signal: abortPlayback.signal }).catch(() => undefined);
-      void stream.stream.pipeTo(decoder.writable, { signal: abortPlayback.signal }).then(() => fail("设备视频流已关闭"), fail);
+      const recorded = stream.stream.pipeThrough(new TransformStream<ScrcpyMediaStreamPacket, ScrcpyMediaStreamPacket>({
+        async transform(packet, controller) { await recording.packet(packet); controller.enqueue(packet); },
+      }));
+      void recorded.pipeTo(decoder.writable, { signal: abortPlayback.signal }).then(() => fail("设备视频流已关闭"), fail);
     };
 
     void start().catch(fail);
@@ -276,11 +291,12 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
   function revealControls(event: PointerEvent<HTMLElement>) {
     if (event.pointerType !== "mouse" || event.buttons) return;
     const { top, bottom } = event.currentTarget.getBoundingClientRect();
+    const videoBottom = host.current?.parentElement?.getBoundingClientRect().bottom ?? bottom;
     const toolbar = event.target instanceof Element ? event.target.closest(".mirror-header, .mirror-tools") : null;
     let next: typeof edge;
     if (toolbar) next = toolbar.classList.contains("mirror-header") ? "top" : "bottom";
     else if (event.clientY - top <= 36) next = "top";
-    else if (bottom - event.clientY <= 36) next = "bottom";
+    else if (videoBottom - event.clientY <= 36) next = "bottom";
     if (edge !== next) setEdge(next);
     if (more && next !== "bottom") setMore(false);
   }
@@ -390,6 +406,37 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
     } catch (reason) { notify(message(reason)); }
   };
 
+  async function toggleRecording() {
+    const session = active.current;
+    if (!session || choosingRecording.current) return;
+    if (recordStatus !== "idle") { await session.recording.stop(); return; }
+    choosingRecording.current = true;
+    try {
+      const path = await save({ defaultPath: `android-${Date.now()}.mp4`, filters: [{ name: "MP4 视频", extensions: ["mp4"] }] });
+      if (!path || session !== active.current) return;
+      if (await session.recording.start(path)) await session.control.resetVideo();
+    } catch (reason) { notify(message(reason)); await session.recording.stop(); }
+    finally { choosingRecording.current = false; }
+  }
+
+  const live = status === "live";
+  const needsSession = Boolean(packageName && !live);
+  const actions: MirrorAction[] = deviceKeys.map(([label, icon, code]) => ({ label, icon, disabled: needsSession, run: () => tapKey(code) }));
+  actions.splice(3, 0, { label: recordStatus === "idle" ? "开始录屏" : "停止录屏", icon: Video,
+    disabled: !live || recordStatus === "saving", run: () => void toggleRecording() });
+  if (renderLauncher) actions.splice(0, 0, { label: "打开应用", icon: LayoutGrid, run: () => setLauncherOpen(true) });
+  actions.push(
+    { label: "保存截图", icon: Camera, disabled: needsSession, run: () => void screenshot() },
+    { label: "通知栏", icon: Bell, disabled: !live, run: () => perform(writer => writer.expandNotificationPanel()) },
+    { label: "旋转屏幕", icon: RotateCw, disabled: !live, run: () => perform(writer => writer.rotateDevice()) },
+    { label: "发送文本", icon: Keyboard, disabled: !live, run: () => { setText(""); setTextOpen(true); } },
+    { label: "粘贴到安卓", icon: ClipboardPaste, disabled: !live, run: () => void navigator.clipboard.readText().then(paste).catch(() => { setText(""); setTextOpen(true); }) },
+  );
+  if (!packageName) actions.push(
+    { label: "唤醒设备", icon: Power, run: () => tapKey(224) },
+    { label: "熄灭屏幕", icon: ArrowDownToLine, run: () => tapKey(223) },
+  );
+
   if (popup) {
     return <section className="mirror-stage" aria-label="安卓实时控制">
       <div className="mirror-placeholder">
@@ -401,13 +448,14 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
   }
 
   const frameStatus = stats.width ? `${stats.width} × ${stats.height} · ${stats.fps} FPS` : "H.264";
-  return <section className={overlay ? "mirror-stage mirror-overlay" : "mirror-stage"}
+  return <section className={overlay ? "mirror-stage mirror-overlay" : standalone ? "mirror-stage" : "mirror-stage mirror-rail"}
     aria-label={packageName ? "应用独立显示" : "安卓实时控制"}
-    data-edge={overlay ? edge : undefined}
-    onPointerMove={overlay ? revealControls : undefined}
-    onPointerLeave={overlay ? () => { setEdge(undefined); setMore(false); } : undefined}>
+    data-edge={edge}
+    onPointerMove={standalone ? revealControls : undefined}
+    onPointerLeave={standalone ? () => { setEdge(undefined); setMore(false); } : undefined}>
     <header className="mirror-header">
       <Badge tone={status === "live" ? "online" : "neutral"} dot>{status === "live" ? "实时镜像" : status === "starting" ? "正在连接" : "投屏"}</Badge>
+      {recordStatus !== "idle" && <span role="status" className="record-state">{recordStatus === "recording" ? "录屏中" : recordStatus === "waiting" ? "等待关键帧" : "正在保存"}</span>}
       {overlay ? <code>{frameStatus}</code> : <strong>{packageName ? "独立显示" : "主屏幕"}</strong>}
       <div className="actions">
         <Button icon={SlidersHorizontal} onClick={() => setDraftQuality(quality)}>画质</Button>
@@ -451,26 +499,9 @@ export function Mirror({ target, packageName, standalone = false, openWindow, po
           </Empty>
         </div>}
       </div>
-      <div className="mirror-tools" aria-label="安卓系统操作">
-        {deviceKeys.map(([label, Icon, code]) => <Button key={label} icon={Icon} title={label} aria-label={label} disabled={Boolean(packageName && status !== "live")} onClick={() => tapKey(code)} />)}
-        <Button className="mirror-action" icon={Bell} title="通知栏" aria-label="通知栏" disabled={status !== "live"} onClick={() => perform((writer) => writer.expandNotificationPanel())}>
-          {!standalone && "通知栏"}
-        </Button>
-        <Button className="mirror-action" icon={Camera} title="保存截图" aria-label="保存截图" disabled={Boolean(packageName && status !== "live")} onClick={() => void screenshot()}>
-          {!standalone && "保存截图"}
-        </Button>
-        <Button className="mirror-action" icon={MoreHorizontal} title="更多操作" aria-label="更多操作" aria-expanded={more} onClick={() => setMore(!more)}>
-          {!standalone && "更多操作"}
-        </Button>
-        {more && <div className="mirror-more">
-          <Button icon={RotateCw} disabled={status !== "live"} onClick={() => perform((writer) => writer.rotateDevice())}>旋转屏幕</Button>
-          <Button icon={Keyboard} disabled={status !== "live"} onClick={() => { setText(""); setTextOpen(true); }}>发送文本</Button>
-          <Button icon={ClipboardPaste} disabled={status !== "live"} onClick={() => void navigator.clipboard.readText().then(paste).catch(() => { setText(""); setTextOpen(true); })}>粘贴到安卓</Button>
-          {!packageName && <Button icon={Power} onClick={() => tapKey(224)}>唤醒设备</Button>}
-          {!packageName && <Button icon={ArrowDownToLine} onClick={() => tapKey(223)}>熄灭屏幕</Button>}
-        </div>}
-      </div>
+      <MirrorToolbar vertical={!standalone} actions={actions} more={more} setMore={setMore} />
     </div>
+    {launcherOpen && renderLauncher?.(() => setLauncherOpen(false), () => { if (!playing) go(); })}
     {!overlay && <footer className="mirror-status"><span><Keyboard size={15} />鼠标与键盘控制</span><code>{frameStatus}</code></footer>}
     {draftQuality && <Modal title="投屏画质" description={playing ? "应用后会自动重新连接投屏。" : "设置用于下一次投屏。"} close={() => setDraftQuality(undefined)}>
       <form className="dialog-body quality-form" onSubmit={applyQuality}>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowUpRight, BatteryCharging, Cpu, Download, HardDrive, Info, LayoutGrid, Monitor, MoreHorizontal, PackagePlus, Play, RefreshCw, Search, ShieldCheck, Smartphone, Terminal, Wifi } from "lucide-react";
+import { Activity, ArrowUpRight, BatteryCharging, Cpu, Download, HardDrive, Info, LayoutGrid, MoreHorizontal, PackagePlus, Play, RefreshCw, Search, ShieldCheck, Smartphone, Terminal, Wifi } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { appLabel, bytes, formatAddress, message, outputOf, parseFields, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, request, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type FrameSize } from "./adb";
@@ -22,10 +22,10 @@ export function resolutionOf(info: DeviceInfo | undefined) {
   return (screen["Override size"] || screen["Physical size"])?.replace("x", " × ");
 }
 
-function Group({ title, icon: Icon, rows }: { title: string; icon: typeof Cpu; rows: [string, ReactNode][] }) {
+function Group({ title, icon: Icon, rows, listRef }: { title: string; icon: typeof Cpu; rows: [string, ReactNode][]; listRef?: (node: HTMLElement | null) => void }) {
   return <section className="panel field-group">
     <h3><Icon size={16} />{title}</h3>
-    <dl>{rows.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || <span className="muted">设备未提供</span>}</dd></div>)}</dl>
+    <dl ref={listRef}>{rows.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || <span className="muted">设备未提供</span>}</dd></div>)}</dl>
   </section>;
 }
 
@@ -44,7 +44,7 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
   const storage = parseInternalStorage(outputOf(info, "storage"));
   const network = parseNetworkInterfaces(outputOf(info, "network"), outputOf(info, "routes"));
   const primaryNetwork = network.find(item => item.gateways.length) ?? network.find(item => item.ipv4.length) ?? network[0];
-  const networkPages = usePages(network.length, device.target.serial, 4);
+  const networkPages = usePages(network.length, device.target.serial);
   const networkRows: [string, ReactNode][] = network.slice(networkPages.start, networkPages.end).map(({ name, mac, ipv4, ipv6, gateways }) => [
     name,
     <span className="network-values">
@@ -81,7 +81,7 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
     {error && <ErrorLine>{error}</ErrorLine>}
     {!info && !error && <Empty icon={Activity} title="正在读取设备信息" />}
     {info && <>
-      <Sections label="设备信息分类" options={["概览", "系统与硬件", "网络接口", "原始输出"]} value={section} change={setSection} />
+      <Sections label="设备信息分类" options={["概览", "网络接口", "原始输出"]} value={section} change={setSection} />
       {section === "概览" && <>
       <div className="summary panel">
         {([[Smartphone, "系统版本", androidVersion ? `Android ${androidVersion}` : "—"],
@@ -92,14 +92,7 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
             <small>{label}</small><strong>{value}</strong>{detail && <small>{detail}</small>}
           </div></div>)}
       </div>
-      <div className="field-grid">
-        <Group title="设备" icon={Monitor} rows={[["型号", props["ro.product.model"] || device.name], ["硬件平台", props["ro.soc.model"] || props["ro.hardware"]], ["屏幕", mainResolution]]} />
-        <Group title="网络信息" icon={Wifi} rows={[
-          ["接口", primaryNetwork?.name], ["IP 地址", primaryNetwork?.ipv4[0] ?? primaryNetwork?.ipv6[0]], ["MAC", primaryNetwork?.mac],
-        ]} />
-      </div></>}
-      {section === "网络接口" && <><Pager model={networkPages} label="网络接口" /><Group title="网络信息" icon={Wifi} rows={networkRows.length ? networkRows : [["网络接口", null]]} /></>}
-      {section === "系统与硬件" && <div className="field-grid">
+      <div className="field-grid overview-grid">
         <Group title="系统与连接" icon={Smartphone} rows={[
           ["型号", props["ro.product.model"] || device.name],
           ["Android API / ABI", [androidApi, props["ro.product.cpu.abi"]].filter(Boolean).join(" / ")],
@@ -108,16 +101,18 @@ export function Details({ device, info, loading, error, refresh, authorize, noti
           ["序列号", device.target.serial],
           ["调试权限", <Badge tone={info.permission === "shell" ? "neutral" : "accent"}>{permissionLabel(info)}</Badge>],
         ]} />
-        <Group title="硬件与内存" icon={Cpu} rows={[
+        <Group title="硬件" icon={Cpu} rows={[
           ["硬件平台", props["ro.soc.model"] || props["ro.hardware"]],
-          ["内存总量", memory.total == null ? null : bytes(memory.total)],
-          [memory.available == null && memory.free != null ? "空闲内存" : "可用内存",
-            memory.available == null && memory.free == null ? null : bytes(memory.available ?? memory.free)],
+          ["屏幕分辨率", mainResolution],
           ["屏幕密度", density["Override density"] || density["Physical density"]],
           ["电池电压", power.voltage ? `${power.voltage} mV` : null],
           ["内核", outputOf(info, "kernel").trim().split(" ").slice(0, 3).join(" ")],
         ]} />
-      </div>}
+        <Group title="网络信息" icon={Wifi} rows={[
+          ["接口", primaryNetwork?.name], ["IP 地址", primaryNetwork?.ipv4[0] ?? primaryNetwork?.ipv6[0]], ["MAC", primaryNetwork?.mac],
+        ]} />
+      </div></>}
+      {section === "网络接口" && <><Pager model={networkPages} label="网络接口" /><Group listRef={networkPages.listRef} title="网络信息" icon={Wifi} rows={networkRows.length ? networkRows : [["网络接口", null]]} /></>}
       {section === "原始输出" && <><div className="notice"><Info size={16} /><span>{info.permission === "shell" ? "当前以 Shell 权限查询。受限字段会在原始输出里标出。" : "Root 查询已启用，附加显示私有目录、挂载点和进程信息。"} </span></div>
       <section className="panel raw-sections">
         <h3><Terminal size={16} />查询来源与原始输出</h3>
@@ -290,7 +285,7 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
     </div>}
     <section className="panel table-panel">
       <table><thead><tr><th scope="col">应用 / 包名</th><th scope="col">版本</th><th scope="col">类别</th><th scope="col" className="row-actions">操作</th></tr></thead>
-        <tbody>{visible.slice(pages.start, pages.end).map(({ app, name, details }) => <tr key={app.package}>
+        <tbody ref={pages.listRef}>{visible.slice(pages.start, pages.end).map(({ app, name, details }) => <tr key={app.package}>
           <td><div className="label-cell"><AppIcon png={details?.png ?? undefined} /><div><strong>{name}</strong>{name !== app.package && <code>{app.package}</code>}</div></div></td>
           <td className="app-version">{details?.version_name ?? (details?.version_code ? `代码 ${details.version_code}` : "—")}</td>
           <td><div className="actions"><Badge>{app.system ? "系统" : "第三方"}</Badge>{!app.enabled && <Badge tone="warning">已停用</Badge>}</div></td>
@@ -313,7 +308,55 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
   </>;
 }
 
-export async function openMirror(device: Device, app?: AndroidApp, deviceLabel?: string | null, popup?: { popupLabel: string; frameSize?: FrameSize }) {
+export function AppLauncher({ device, apps, metadata, error, retry, close, started }: {
+  device: Pick<Device, "target" | "name">; apps?: AndroidApp[]; metadata?: Record<string, AppMetadata>;
+  error?: string; retry: () => void; close: () => void; started: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [independent, setIndependent] = useState(false);
+  const [opening, setOpening] = useState("");
+  const [failure, setFailure] = useState("");
+  const busy = useRef(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { searchInput.current?.focus(); }, []);
+  const search = query.trim().toLowerCase();
+  const choices = (apps ?? []).filter(app => app.enabled && app.component)
+    .map(app => ({ app, name: appLabel(app.package, metadata?.[app.package]?.label) }))
+    .filter(({ name, app }) => name.toLowerCase().includes(search) || app.package.toLowerCase().includes(search))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const pages = usePages(choices.length, search);
+  const visible = choices.slice(pages.start, pages.end);
+  async function launch(app: AndroidApp) {
+    if (busy.current) return;
+    busy.current = true; setOpening(app.package); setFailure("");
+    try {
+      if (independent) await openMirror(device, app, metadata?.[app.package]?.label);
+      else { await request("launch_app", { target: device.target, component: app.component }); started(); }
+      close();
+    } catch (reason) { setFailure(message(reason)); }
+    finally { busy.current = false; setOpening(""); }
+  }
+  return <Modal title="打开应用" description={device.name} close={close} dismissible={!opening}>
+    <div className="dialog-body">
+      <label className="search-box"><input ref={searchInput} aria-label="搜索可启动应用" placeholder="输入应用名或包名，回车打开第一项"
+        value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing && visible[0]) { e.preventDefault(); void launch(visible[0].app); }
+        }} /></label>
+      <div className="list-toolbar"><select aria-label="打开方式" disabled={!!opening} value={independent ? "window" : "screen"}
+        onChange={e => setIndependent(e.target.value === "window")}><option value="screen">当前投屏打开</option><option value="window">独立窗口打开</option></select>
+        <Pager model={pages} label="可启动应用" /></div>
+      {error && <ErrorLine>{error}<Button onClick={retry} icon={RefreshCw}>重试</Button></ErrorLine>}
+      {failure && <ErrorLine>{failure}</ErrorLine>}
+      {!error && !visible.length && <Empty title={!apps ? "正在读取应用" : "没有匹配的可启动应用"} />}
+      <div ref={pages.listRef} className="launcher-list">{visible.map(({ app, name }) =>
+        <button key={app.package} type="button" className="launcher-option" disabled={!!opening} onClick={() => void launch(app)}>
+          <AppIcon png={metadata?.[app.package]?.png ?? undefined} /><span><strong>{opening === app.package ? "正在打开…" : name}</strong><code>{app.package}</code></span>
+        </button>)}</div>
+    </div>
+  </Modal>;
+}
+
+export async function openMirror(device: Pick<Device, "target" | "name">, app?: AndroidApp, deviceLabel?: string | null, popup?: { popupLabel: string; frameSize?: FrameSize }) {
   await request("open_mirror", {
     target: device.target, deviceName: device.name,
     package: app?.package ?? null, title: app ? appLabel(app.package, deviceLabel) : "实时镜像",
@@ -388,7 +431,7 @@ export function Connect({ devices, notify, refresh, close }: { devices: Device[]
     }
   }
 
-  const pages = usePages(services?.length ?? 0, mode, 4);
+  const pages = usePages(services?.length ?? 0, mode);
   const connectionFeedback = feedback && (feedback.ok ? <div className="notice" role="status">{feedback.text}</div> : <ErrorLine>{feedback.text}</ErrorLine>);
   return <Modal title="连接设备" description="使用 USB 或局域网连接安卓设备" close={close} dismissible={mode !== "connect" || !busy}>
     <div className="dialog-tabs">
@@ -402,7 +445,7 @@ export function Connect({ devices, notify, refresh, close }: { devices: Device[]
       <div className="notice"><Info size={16} /><span>列表自动刷新。首次配对时，请在安卓设备上打开「使用配对码配对设备」。</span></div>
       {discoveryError ? <ErrorLine>{discoveryError}</ErrorLine> : !services ? <p role="status" className="muted">正在发现局域网 ADB 设备…</p> :
         services.length === 0 ? <Empty icon={Wifi} title="暂未发现设备"><p>请确认设备已开启无线调试，且和电脑在同一局域网。</p></Empty> :
-        <><Pager model={pages} label="发现的设备" /><ul className="lan-services" aria-label="发现的局域网设备">
+        <><Pager model={pages} label="发现的设备" /><ul ref={pages.listRef} className="lan-services" aria-label="发现的局域网设备">
           {services.slice(pages.start, pages.end).map((service) => {
             const pairing = service.kind === "pair";
             const connected = !pairing && devices.some((device) => device.state === "device" &&

@@ -71,7 +71,7 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
       {scan?.runtime_error && <ErrorLine>运行状态读取失败。{scan.runtime_error}</ErrorLine>}
       <section className="panel table-panel">
         <table><thead><tr><th scope="col">服务 / 所属应用</th><th scope="col">运行类型</th><th scope="col">状态</th><th scope="col" className="row-actions">操作</th></tr></thead>
-          <tbody>{apps.slice(pages.start, pages.end).map((service) => {
+          <tbody ref={pages.listRef}>{apps.slice(pages.start, pages.end).map((service) => {
             const [pkg, name] = service.component.split("/");
             const running = isRunning(service);
             const stop = running || service.state === "pending";
@@ -98,7 +98,7 @@ export function Services({ device, useSu, api, scan, loading, error, refresh, no
       {scan?.binder_error && <ErrorLine>{scan.binder_error}</ErrorLine>}
       <section className="panel table-panel">
         <table><thead><tr><th scope="col">服务名</th><th scope="col">接口</th><th scope="col">状态</th></tr></thead>
-          <tbody>{binders.slice(pages.start, pages.end).map((service) => <tr key={service.name}><td>{service.name}</td><td className="binder-interface"><code>{service.interface || "—"}</code></td><td><Badge tone="online">已注册</Badge></td></tr>)}</tbody>
+          <tbody ref={pages.listRef}>{binders.slice(pages.start, pages.end).map((service) => <tr key={service.name}><td>{service.name}</td><td className="binder-interface"><code>{service.interface || "—"}</code></td><td><Badge tone="online">已注册</Badge></td></tr>)}</tbody>
         </table>
         {!binders.length && loading && <Empty icon={Server} title="正在读取系统 Binder" />}
         {!binders.length && bindersComplete && <Empty icon={Server} title="没有可显示的系统 Binder" />}

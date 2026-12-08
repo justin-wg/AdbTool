@@ -3,8 +3,8 @@ import { createRoot } from "react-dom/client";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ArrowUpRight, CircleCheck, Folder, Info, LayoutGrid, Monitor, Pencil, Plus, Power, RefreshCw, RotateCw, Server, Smartphone, Terminal, Usb, Wifi, X } from "lucide-react";
-import { appLabel, deviceHistoryKey, devicesWithHistory, deviceState, message, outputOf, parseProperties, quickAddress, readDeviceHistory, rememberDevices, request, targetKey, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type DeviceList, type FrameSize, type Target } from "./adb";
-import { AppIcon, Apps, Connect, Details, openMirror, permissionLabel, resolutionOf } from "./device-pages";
+import { deviceHistoryKey, devicesWithHistory, deviceState, message, outputOf, parseProperties, quickAddress, readDeviceHistory, rememberDevices, request, targetKey, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type DeviceList, type FrameSize, type Target } from "./adb";
+import { Apps, AppLauncher, Connect, Details, openMirror, permissionLabel } from "./device-pages";
 import { Files, useTransfers } from "./file-page";
 import { GuidePage } from "./guide-page";
 import { Mirror } from "./mirror";
@@ -22,19 +22,26 @@ const powerLabels = { reboot: "重启", shutdown: "关机" } as const;
 type PowerAction = keyof typeof powerLabels;
 
 function useNotice() {
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; recordingPath?: string }>();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const notify = useCallback((text: string) => {
+  const notify = useCallback((text: string, recordingPath?: string) => {
     clearTimeout(timer.current);
-    setNotice(text);
-    timer.current = setTimeout(() => setNotice(""), 5500);
+    setNotice({ text, recordingPath });
+    if (!recordingPath) timer.current = setTimeout(() => setNotice(undefined), 5500);
   }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
-  return { notice, notify, dismiss: () => setNotice("") };
+  return { notice, notify, dismiss: () => setNotice(undefined) };
 }
 
-function Toast({ notice, dismiss }: { notice: string; dismiss: () => void }) {
-  return notice ? <div className="toast" role="status"><span>{notice}</span><Button icon={X} aria-label="关闭提示" onClick={dismiss} /></div> : null;
+function Toast({ notice, dismiss, notify }: ReturnType<typeof useNotice>) {
+  if (!notice) return null;
+  const { text, recordingPath } = notice;
+  return <div className="toast" role="status"><span>{text}</span>
+    {recordingPath && <Button icon={Folder} onClick={() => {
+      void request("reveal_recording", { path: recordingPath }).catch(reason => notify(message(reason)));
+    }}>打开文件位置</Button>}
+    <Button icon={X} aria-label="关闭提示" onClick={dismiss} />
+  </div>;
 }
 
 function useDeviceValue<T>(key: string, command: string, target: Target | undefined, extra: boolean) {
@@ -50,6 +57,12 @@ function useDeviceValue<T>(key: string, command: string, target: Target | undefi
     return () => { active = false; };
   }, [key, command, target?.serial, target?.transport_id, target?.server_port, extra, revision]);
   return { ...(state.key === key ? state : { key, loading: !!key }), refresh: () => setRevision((value) => value + 1) };
+}
+
+function useInstalledApps(key: string, target?: Target) {
+  const list = useDeviceValue<AndroidApp[]>(key, "installed_apps", target, false);
+  const metadata = useDeviceValue<Record<string, AppMetadata>>(key, "installed_app_metadata", target, false);
+  return { list, metadata };
 }
 
 function useMirrorPopouts(notify: (text: string) => void) {
@@ -166,8 +179,7 @@ function App() {
   const usingSu = suDevices.has(selected);
   const deviceInfo = useDeviceValue<DeviceInfo>(ready ? selected : "", "device_info", device?.target, usingSu);
   const appKey = ready && (tab === "apps" || tab === "mirror") ? selected : "";
-  const appList = useDeviceValue<AndroidApp[]>(appKey, "installed_apps", device?.target, false);
-  const appMetadata = useDeviceValue<Record<string, AppMetadata>>(appKey, "installed_app_metadata", device?.target, false);
+  const { list: appList, metadata: appMetadata } = useInstalledApps(appKey, device?.target);
   const info = deviceInfo.data;
   const useSu = info?.permission === "su";
   const serviceList = useDeviceValue<ServiceScan>(ready && tab === "services" ? selected : "", "list_services", device?.target, useSu);
@@ -212,10 +224,6 @@ function App() {
     });
   }
 
-  function open(device: Device, app?: AndroidApp) {
-    void openMirror(device, app, app ? appMetadata.data?.[app.package]?.label : undefined).catch((reason) => toast.notify(message(reason)));
-  }
-
   const help = device?.state === "unauthorized"
     ? "请在安卓设备上确认这台电脑的 USB 调试授权。"
     : device?.state === "offline" ? "检查 USB 线或网络连接，设备恢复在线后会自动刷新。"
@@ -240,10 +248,11 @@ function App() {
         <div className="device-list" aria-label="已发现的安卓设备">
           {devices.map((d) => {
             const key = targetKey(d.target);
+            const address = d.connection === "Wi-Fi" ? d.endpoint || (/^(\[[^\]]+\]|[^:]+):\d+$/.test(d.target.serial) ? d.target.serial : "") : "";
             const Icon = d.connection === "Wi-Fi" ? Wifi : d.connection === "USB" ? Smartphone : Monitor;
             return <button key={key} type="button" className="device" aria-pressed={selected === key} onClick={() => setChosen(d.target)} title={d.target.serial}>
               <span className="icon-tile"><Icon size={17} /></span>
-              <span className="device-label"><strong>{d.name}</strong><small>{d.connection} · {deviceState(d.state)}{d.target.server_port && d.target.server_port !== 5037 ? ` · ${d.target.server_port}` : ""}</small></span>
+              <span className="device-label"><strong>{d.name}</strong><small>{d.connection} · {deviceState(d.state)}{d.target.server_port && d.target.server_port !== 5037 ? ` · ${d.target.server_port}` : ""}</small>{address && <small className="device-address" title={address}>{address}</small>}</span>
               <i className={`status-dot ${d.state === "device" ? "online" : d.state === "unauthorized" ? "waiting" : ""}`} />
             </button>;
           })}
@@ -286,25 +295,10 @@ function App() {
                 loading={!!serviceList.loading} error={serviceList.error} refresh={serviceList.refresh} notify={toast.notify} />}
               {tab === "mirror" && <div className="live-layout">
                 <Mirror key={selected} target={device.target} notify={toast.notify}
+                  renderLauncher={(close, started) => <AppLauncher device={device} apps={appList.data} metadata={appMetadata.data}
+                    error={appList.error} retry={appList.refresh} close={close} started={started} />}
                   openWindow={(frameSize, pause) => void mirrorPopouts.show(device, frameSize, pause)}
                   popup={mirrorPopup && { opening: mirrorPopup.opening, restore: () => void mirrorPopouts.restore(mirrorPopup.label) }} />
-                <aside className="panel live-aside">
-                  <div className="live-side-group">
-                    <h3>设备概况 <Info size={15} /></h3>
-                    <dl>{[["电量", outputOf(info, "battery").match(/\blevel:\s*(\d+)/)?.[1] ? outputOf(info, "battery").match(/\blevel:\s*(\d+)/)?.[1] + "%" : "—"],
-                      ["分辨率", resolutionOf(info) ?? "—"], ["调试权限", permissionLabel(info)]].map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
-                  </div>
-                  <div className="live-side-group">
-                    <h3>常用应用</h3>
-                    {["com.android.settings", "com.android.documentsui", "com.google.android.documentsui"].flatMap((id) => {
-                      const app = appList.data?.find((item) => item.package === id && item.component && item.enabled);
-                      const metadata = appMetadata.data?.[id];
-                      const name = appLabel(id, metadata?.label);
-                      return app ? [<div className="quick-app" key={id}><AppIcon png={metadata?.png ?? undefined} /><strong>{name}</strong><Button icon={ArrowUpRight} title={`独立打开${name}`} aria-label={`独立打开${name}`} onClick={() => open(device, app)} /></div>] : [];
-                    })}
-                    <Button icon={LayoutGrid} variant="ghost" onClick={() => setTab("apps")}>查看全部应用</Button>
-                  </div>
-                </aside>
               </div>}
             </> : <div className="panel no-device"><Empty icon={Usb} title={detecting ? "正在发现安卓设备" : device ? deviceState(device.state) : "连接安卓设备"}>
               <p>{help}</p><Button icon={Plus} variant="primary" onClick={() => setConnectOpen(true)}>连接设备</Button>
@@ -347,6 +341,7 @@ function Popup({ params }: { params: URLSearchParams }) {
   const target: Target = { serial, transport_id: rawTransport ? Number(rawTransport) : null, server_port: Number(params.get("serverPort")) };
   const packageName = params.get("app") ?? undefined;
   const name = params.get("device") ?? serial;
+  const { list, metadata } = useInstalledApps(serial && !packageName ? targetKey(target) : "", target);
   const title = params.get("title") ?? "实时镜像";
   return <div className={packageName ? "popup" : "popup screen-popup"}>
     {packageName && <header className="app-bar">
@@ -354,7 +349,9 @@ function Popup({ params }: { params: URLSearchParams }) {
       <div><h1>{title}</h1><small>{name}</small></div>
       <div className="app-actions"><Appearance {...theme} /></div>
     </header>}
-    <main>{serial ? <Mirror target={target} packageName={packageName} standalone notify={toast.notify} /> : <Empty title="缺少投屏设备" />}</main>
+    <main>{serial ? <Mirror target={target} packageName={packageName} standalone notify={toast.notify}
+      renderLauncher={packageName ? undefined : (close, started) => <AppLauncher device={{ name, target }} apps={list.data}
+        metadata={metadata.data} error={list.error} retry={list.refresh} close={close} started={started} />} /> : <Empty title="缺少投屏设备" />}</main>
     <Toast {...toast} />
   </div>;
 }

@@ -34,7 +34,7 @@ export function ApkInstallPreview({ apk, device, installing, error, close, insta
   const [section, setSection] = useState("安装信息");
   const [category, setCategory] = useState(0);
   const entries = apk.sections[category]?.entries ?? [];
-  const pages = usePages(entries.length, String(category), 5);
+  const pages = usePages(entries.length, String(category));
   const rows = [
     ["包名", apk.package],
     ["版本", apk.version_name],
@@ -70,7 +70,7 @@ export function ApkInstallPreview({ apk, device, installing, error, close, insta
         </select>
         <Pager model={pages} label="清单项目" />
         <section className="panel apk-preview-section">
-        <ul>{entries.slice(pages.start, pages.end).map(({ tag, name, attributes }, index) => <li key={index}>
+        <ul ref={pages.listRef}>{entries.slice(pages.start, pages.end).map(({ tag, name, attributes }, index) => <li key={index}>
           <code>{name ?? tag}</code>
           {name && <small className="muted">{tag}</small>}
           {attributes.length > 0 && <div className="apk-manifest-attributes">

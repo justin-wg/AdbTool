@@ -104,3 +104,10 @@ test("manual distinguishes Android version, detected programs and Root permissio
   assert.equal(guideExample(pair, selected), "adb pair 192.168.1.32:37521");
   assert.equal(guideExample(packages, { ...selected, server_port: 5046 }), "adb -P 5046 -t 42 shell pm list packages -3");
 });
+
+test("Wi-Fi history retains the last resolved endpoint for offline devices", () => {
+  const device = { target: {serial: "adb-test._adb-tls-connect._tcp", server_port: 5037, transport_id: 1}, state: "device", connection: "Wi-Fi", name: "Test", endpoint: "[fd00::9]:40001" };
+  const history = rememberDevices([], [device]);
+  assert.equal(devicesWithHistory([], history)[0].endpoint, device.endpoint);
+  assert.equal(rememberDevices(history, [{...device, endpoint: null}]), history);
+});

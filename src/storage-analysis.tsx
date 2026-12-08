@@ -75,7 +75,7 @@ export function StorageAnalysis({ device, permission, initialPath, close, browse
     {!loading && !error && <Pager model={pages} label="空间统计" />}
     {!loading && !error && hasRows && <section className="panel table-panel storage-results">
       {mode === "folders" ? <table><thead><tr><th scope="col">名称</th><th scope="col">占用</th><th scope="col">占已统计空间</th></tr></thead>
-        <tbody>{directories.slice(pages.start, pages.end).map((item) => {
+        <tbody ref={pages.listRef}>{directories.slice(pages.start, pages.end).map((item) => {
           const Icon = item.kind === "dir" ? Folder : item.kind === "link" ? Link : File;
           return <tr key={item.name}>
             <td>{item.kind === "dir" ? <button type="button" className="file-name" onClick={() => navigate(remoteJoin(path, item.name))}><Icon size={16} /><span>{item.name}</span></button>
@@ -85,7 +85,7 @@ export function StorageAnalysis({ device, permission, initialPath, close, browse
           </tr>;
         })}</tbody>
       </table> : <table><thead><tr><th scope="col">应用 / 包名</th><th scope="col">应用</th><th scope="col">数据（不含缓存）</th><th scope="col">缓存</th><th scope="col">总占用</th><th scope="col" className="row-actions">操作</th></tr></thead>
-        <tbody>{visibleApps.slice(pages.start, pages.end).map((item) => {
+        <tbody ref={pages.listRef}>{visibleApps.slice(pages.start, pages.end).map((item) => {
           const name = appLabel(item.package, item.label);
           return <tr key={item.package}><td><div className="label-cell"><div><strong>{name}</strong>{name !== item.package && <code>{item.package}</code>}</div></div></td>
             <td>{bytes(item.app_bytes)}</td><td>{bytes(item.data_bytes)}</td><td>{bytes(item.cache_bytes)}</td><td><strong>{bytes(item.total_bytes)}</strong></td>

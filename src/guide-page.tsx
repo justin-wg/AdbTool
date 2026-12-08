@@ -17,7 +17,7 @@ export function GuidePage({ device, info, api, adbReady, notify }: {
   const [source, setSource] = useState("");
   const [running, setRunning] = useState(false);
   const visible = guides.filter((item) => (scope === "all" || item.scope === scope) && `${item.name} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const pages = usePages(visible.length, JSON.stringify([scope, query]), 4, 2);
+  const pages = usePages(visible.length, JSON.stringify([scope, query]));
   const group = visible.slice(pages.start, pages.end);
   const guide = group.find(item => item.name === selected) ?? group[0];
   const status = guide ? availability(guide, api, probes, info?.permission, adbReady, info?.su_available) : "";
@@ -54,7 +54,7 @@ export function GuidePage({ device, info, api, adbReady, notify }: {
           <select aria-label="命令范围" value={scope} onChange={(event) => setScope(event.target.value)}><option value="all">全部命令</option><option value="shell">设备 Shell</option><option value="host">电脑端 ADB</option><option value="root">Root</option></select>
         </div>
         <Pager model={pages} label="命令索引" />
-        <div className="guide-results">{group.map((item) => <button type="button" key={item.name} aria-pressed={guide?.name === item.name} onClick={() => setSelected(item.name)}>
+        <div ref={pages.listRef} className="guide-results">{group.map((item) => <button type="button" key={item.name} aria-pressed={guide?.name === item.name} onClick={() => setSelected(item.name)}>
           {item.scope === "root" ? <Lock size={16} /> : <Terminal size={16} />}<div><code>{item.name}</code><small>{item.description}</small></div>
         </button>)}</div>
         {!visible.length && <Empty icon={BookOpen} title="没有匹配的命令" />}

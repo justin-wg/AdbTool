@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useLayoutEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Monitor, Moon, Palette, Sun, X, type LucideIcon } from "lucide-react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
@@ -127,22 +127,59 @@ export function Sections<T extends string>({ label, options, value, change }: {
   </div>;
 }
 
-const compactHeight = window.matchMedia("(max-height: 700px)");
-function subscribeHeight(change: () => void) {
-  compactHeight.addEventListener("change", change);
-  return () => compactHeight.removeEventListener("change", change);
-}
-
-export function usePages(count: number, scope: string, regularSize = 5, compactSize = 3) {
-  const compact = useSyncExternalStore(subscribeHeight, () => compactHeight.matches);
-  const size = compact ? compactSize : regularSize;
-  const [position, setPosition] = useState({ scope, page: 1 });
+export function usePages(count: number, scope: string) {
+  const [list, listRef] = useState<HTMLElement | null>(null);
+  const [size, setSize] = useState(5);
+  const [position, setPosition] = useState({ scope, index: 0 });
+  const index = scope === position.scope ? Math.min(position.index, Math.max(0, count - 1)) : 0;
+  if (index !== position.index || scope !== position.scope) setPosition({ scope, index });
+  const page = Math.floor(index / size) + 1;
   const pages = Math.max(1, Math.ceil(count / size));
-  const page = Math.min(pages, position.scope === scope ? position.page : 1);
-  // Reset on a new search or directory even if the previous one is visited again.
-  if (position.scope !== scope || page !== position.page) setPosition({ scope, page });
-  return { start: (page - 1) * size, end: page * size, page, pages,
-    go: (next: number) => setPosition({ scope, page: Math.max(1, Math.min(next, pages)) }) };
+  const start = (page - 1) * size;
+
+  useLayoutEffect(() => {
+    const row = list?.children[index - start];
+    const area = list?.closest<HTMLElement>("dialog, .content");
+    if (!list || !row || !area) return;
+    function measure() {
+      const first = list?.firstElementChild;
+      const anchor = list?.children[index - start];
+      if (!list || !area || !first || !anchor) return;
+      const height = anchor.getBoundingClientRect().height;
+      if (height <= 0) return;
+      const style = getComputedStyle(list);
+      const gap = parseFloat(style.rowGap) || 0;
+      const columns = style.display === "grid" ? style.gridTemplateColumns.split(" ").length : 1;
+      // Ignore scroll position. Reserve the space used by controls below the list.
+      let top = first.getBoundingClientRect().top - area.getBoundingClientRect().top;
+      let below = 0;
+      for (let node: HTMLElement | null = list; node; node = node.parentElement) {
+        top += node.scrollTop;
+        const css = getComputedStyle(node);
+        below += parseFloat(css.paddingBottom) || 0;
+        if (node === area) break;
+        const parent = node.parentElement;
+        if (!parent) break;
+        const layout = getComputedStyle(parent);
+        if (layout.display === "grid" && layout.gridTemplateColumns.split(" ").length > 1) continue;
+        for (let sibling = node.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+          if (sibling.matches("dialog, [hidden]")) continue;
+          const rect = sibling.getBoundingClientRect();
+          if (rect.height && getComputedStyle(sibling).position !== "absolute") below += rect.height + (parseFloat(layout.rowGap) || 0);
+        }
+      }
+      const limit = area instanceof HTMLDialogElement ? (parseFloat(getComputedStyle(area).maxHeight) || window.innerHeight) : area.clientHeight;
+      setSize(Math.max(1, Math.floor((limit - top - below + gap) / (height + gap))) * columns);
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area); observer.observe(list); observer.observe(row);
+    window.addEventListener("resize", measure);
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
+  }, [list, count, scope, start, index]);
+
+  return { start, end: start + size, page, pages, listRef,
+    go: (next: number) => setPosition({ scope, index: (Math.max(1, Math.min(next, pages)) - 1) * size }) };
 }
 
 export function Pager({ model, label }: { model: ReturnType<typeof usePages>; label: string }) {

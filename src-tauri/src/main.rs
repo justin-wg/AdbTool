@@ -6,6 +6,7 @@ mod apk;
 mod apk_device;
 mod bridge;
 mod files;
+mod recording;
 mod services;
 mod updates;
 
@@ -212,10 +213,14 @@ fn main() {
             }
         })
         .manage(bridge::Sockets::default())
+        .manage(recording::Recordings::default())
         .manage(apk::ApkInstallState::default())
         .manage(updates::Updates::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<recording::Recordings>()
+                    .close_window(window.label());
                 window
                     .state::<bridge::Sockets>()
                     .close_window(window.label());
@@ -258,6 +263,10 @@ fn main() {
             files::export_apk,
             files::save_text,
             files::save_png,
+            recording::start_recording,
+            recording::recording_sample,
+            recording::finish_recording,
+            recording::reveal_recording,
             bridge::socket_open,
             bridge::socket_read,
             bridge::socket_write,
@@ -272,8 +281,13 @@ fn main() {
             open_mirror,
             close_mirror,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to start AdbTool");
+        .build(tauri::generate_context!())
+        .expect("failed to start AdbTool")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<recording::Recordings>().finish_all();
+            }
+        });
 }
 
 #[cfg(test)]

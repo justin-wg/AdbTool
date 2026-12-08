@@ -2,8 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface Target { serial: string; transport_id: number | null; server_port: number }
 export interface FrameSize { width: number; height: number }
-export interface Device { target: Target; name: string; state: string; connection: string; product: string | null }
-export interface SavedDevice { serial: string; name: string; connection: string; note?: string }
+export interface Device { target: Target; name: string; state: string; connection: string; endpoint?: string | null; product: string | null }
+export interface SavedDevice { serial: string; name: string; connection: string; endpoint?: string; note?: string }
 export const deviceHistoryKey = "adbtool-device-history";
 export interface DeviceList { devices: Device[]; adb_version: string; adb_path: string; adb_from_path: boolean; server_port: number }
 export interface Section { key: string; source: string; result: { ok: boolean; text: string; error: string } }
@@ -45,7 +45,7 @@ export function readDeviceHistory(raw: string | null): SavedDevice[] {
     const items: unknown = JSON.parse(raw ?? "[]");
     return Array.isArray(items) ? items.filter((item): item is SavedDevice => item != null &&
       typeof item.serial === "string" && !!item.serial && typeof item.name === "string" &&
-      typeof item.connection === "string" && (item.note === undefined || typeof item.note === "string")) : [];
+      typeof item.connection === "string" && (item.endpoint == null || typeof item.endpoint === "string") && (item.note === undefined || typeof item.note === "string")) : [];
   } catch { return []; }
 }
 
@@ -56,8 +56,9 @@ export function rememberDevices(history: SavedDevice[], devices: Device[]): Save
     if (device.state !== "device") continue;
     const serial = device.target.serial;
     const previous = saved.get(serial);
-    if (previous?.name === device.name && previous.connection === device.connection) continue;
-    saved.set(serial, { ...previous, serial, name: device.name, connection: device.connection });
+    const endpoint = device.endpoint ?? previous?.endpoint;
+    if (previous?.name === device.name && previous.connection === device.connection && previous.endpoint === endpoint) continue;
+    saved.set(serial, { ...previous, serial, name: device.name, connection: device.connection, ...(endpoint && { endpoint }) });
     changed = true;
   }
   return changed ? [...saved.values()] : history;
@@ -70,7 +71,7 @@ export function devicesWithHistory(live: Device[], history: SavedDevice[]): Devi
     ...live.map((device) => ({ ...device, name: notes.get(device.target.serial) || device.name })),
     ...history.filter((entry) => !onlineOrDiscovered.has(entry.serial)).map((entry) => ({
       target: { serial: entry.serial, transport_id: null, server_port: 0 },
-      name: entry.note || entry.name, connection: entry.connection, state: "offline", product: null,
+      name: entry.note || entry.name, connection: entry.connection, ...(entry.endpoint && { endpoint: entry.endpoint }), state: "offline", product: null,
     })),
   ];
 }
