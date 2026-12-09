@@ -76,6 +76,23 @@ export function devicesWithHistory(live: Device[], history: SavedDevice[]): Devi
   ];
 }
 
+export const deviceSorts = { online: "在线优先", name: "设备名称", connection: "连接方式" };
+export type DeviceSort = keyof typeof deviceSorts;
+
+const nameOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+export function sortDevices(devices: Device[], order: DeviceSort) {
+  const rank = (d: Device) => d.state === "device" ? 0 : d.state === "offline" ? 2 : 1;
+  return [...devices].sort((a, b) => {
+    if (order === "online" && rank(a) !== rank(b)) return rank(a) - rank(b);
+    if (order === "connection" && a.connection !== b.connection) return nameOrder.compare(a.connection, b.connection);
+    return nameOrder.compare(a.name, b.name) || nameOrder.compare(targetKey(a.target), targetKey(b.target));
+  });
+}
+
+export function canDisconnect(device: Device) {
+  return device.connection === "Wi-Fi" && device.target.server_port > 0;
+}
+
 export const mirrorQualityOptions = {
   maxSize: [480, 720, 1024, 1280, 1600, 1920, 0],
   videoBitRate: [500_000, 1_000_000, 2_000_000, 3_000_000, 5_000_000, 8_000_000, 12_000_000],

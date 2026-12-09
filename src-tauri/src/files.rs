@@ -1,5 +1,6 @@
 use crate::adb::{self, shell_quote, Target};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
@@ -8,7 +9,10 @@ use std::{
     process::Stdio,
     time::{Duration, Instant},
 };
-use tauri::{Emitter, WebviewWindow};
+use tauri::{
+    ipc::{InvokeBody, Request, Response},
+    Emitter, Manager, Resource, WebviewWindow,
+};
 use tempfile::NamedTempFile;
 use tokio::{
     fs::File,
@@ -541,6 +545,101 @@ pub async fn export_apk(
     }
 }
 
+struct EditCheck {
+    original: String,
+    replacement: String,
+}
+
+fn replace_script(temp: &str, dest: &str, check: &EditCheck) -> String {
+    // Both names are shell-quoted, with the temporary file on the same filesystem.
+    format!(
+        r#"set -e
+[ -f {dest} ] && [ ! -L {dest} ] && [ -w {dest} ] || {{ echo '原文件已移动、为符号链接或不可写' >&2; exit 1; }}
+sum=$(sha256sum < {temp})
+[ "${{sum%% *}}" = '{new_hash}' ] || {{ echo '写入内容校验失败' >&2; exit 1; }}
+owner=$(stat -c '%u:%g' {dest})
+mode=$(stat -c '%a' {dest})
+if [ "$(stat -c '%u:%g' {temp})" != "$owner" ]; then chown "$owner" {temp}; fi
+if [ "$(stat -c '%a' {temp})" != "$mode" ]; then chmod "$mode" {temp}; fi
+sum=$(sha256sum < {dest})
+[ "${{sum%% *}}" = '{old_hash}' ] || {{ echo '设备上的文件已被修改，未覆盖。请保留编辑内容后重新打开文件。' >&2; exit 1; }}
+mv -f -- {temp} {dest}"#,
+        new_hash = check.replacement,
+        old_hash = check.original
+    )
+}
+
+fn encode_text(text: &str, encoding: &str, bom: bool) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    match encoding {
+        "UTF-8" => {
+            if bom {
+                bytes.extend_from_slice(b"\xEF\xBB\xBF");
+            }
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        "UTF-16LE" | "UTF-16BE" => {
+            for unit in std::iter::once(0xfeff).chain(text.encode_utf16()) {
+                let pair = if encoding == "UTF-16LE" {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                };
+                bytes.extend_from_slice(&pair);
+            }
+        }
+        "GB18030" => {
+            let (encoded, _, errors) = encoding_rs::GB18030.encode(text);
+            if errors {
+                return Err("有字符无法按 GB18030 编码保存".into());
+            }
+            bytes = encoded.into_owned();
+        }
+        _ => return Err("不支持的文本编码".into()),
+    }
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err("编辑后的文本超过 2 MiB，请下载后在电脑上编辑".into());
+    }
+    Ok(bytes)
+}
+
+#[tauri::command]
+pub async fn save_device_text(
+    target: Target,
+    root: bool,
+    path: String,
+    original: String,
+    text: String,
+    encoding: String,
+    bom: bool,
+) -> Result<String, String> {
+    static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let path = file_path(&path)?;
+    if original.len() != 64 || !original.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("无效的原文件校验值".into());
+    }
+    let bytes = encode_text(&text, &encoding, bom)?;
+    let replacement = format!("{:x}", Sha256::digest(&bytes));
+    let check = EditCheck {
+        original,
+        replacement,
+    };
+    let mut local = NamedTempFile::new().map_err(|e| e.to_string())?;
+    local.write_all(&bytes).map_err(|e| e.to_string())?;
+    let _guard = SAVING.lock().await;
+    upload(
+        None,
+        "edit",
+        &target,
+        root,
+        path,
+        local.path(),
+        Some(&check),
+    )
+    .await?;
+    Ok(check.replacement)
+}
+
 async fn upload(
     window: Option<&WebviewWindow>,
     id: &str,
@@ -548,6 +647,7 @@ async fn upload(
     root: bool,
     path: &str,
     local: &Path,
+    edit: Option<&EditCheck>,
 ) -> Result<(), String> {
     let metadata = tokio::fs::metadata(local)
         .await
@@ -563,8 +663,12 @@ async fn upload(
     let dest = shell_quote(path);
     let prefix = format!("{}/.adbtool.", parent.trim_end_matches('/'));
     let template = shell_quote(&format!("{prefix}XXXXXXXX"));
-    let temp = adb::shell(target, root, &format!("if [ -e {dest} ] || [ -L {dest} ]; then echo '目标已存在' >&2; exit 17; fi; mktemp {template}"))
-        .await?.checked()?;
+    let prepare = if edit.is_some() {
+        format!("[ -f {dest} ] && [ ! -L {dest} ] && [ -w {dest} ] || {{ echo '原文件已移动、为符号链接或不可写' >&2; exit 1; }}; mktemp {template}")
+    } else {
+        format!("if [ -e {dest} ] || [ -L {dest} ]; then echo '目标已存在' >&2; exit 17; fi; mktemp {template}")
+    };
+    let temp = adb::shell(target, root, &prepare).await?.checked()?;
     let temp = adb::generated_temp_path(&temp, &prefix)?;
     let quoted = shell_quote(temp);
     let mut stage = None;
@@ -604,9 +708,11 @@ async fn upload(
         if size.trim().parse::<u64>().ok() != Some(total) {
             return Err("设备端文件大小与本机不一致，请重试。".into());
         }
-        adb::shell(target, root, &rename_script(&quoted, &dest))
-            .await?
-            .checked()?;
+        let commit = match edit {
+            Some(check) => replace_script(&quoted, &dest, check),
+            None => rename_script(&quoted, &dest),
+        };
+        adb::shell(target, root, &commit).await?.checked()?;
         progress.emit(total);
         Ok(())
     }
@@ -660,6 +766,98 @@ async fn push_upload(
 }
 
 #[tauri::command]
+pub async fn preview_file(
+    target: Target,
+    root: bool,
+    path: String,
+    limit: usize,
+) -> Result<Response, String> {
+    if limit == 0 || limit > 16 * 1024 * 1024 {
+        return Err("无效的预览范围".into());
+    }
+    let file = shell_quote(file_path(&path)?);
+    // The extra byte lets the viewer distinguish an exact-sized file from a prefix.
+    let script = format!("[ -f {file} ] || exit 1; head -c {} {file}", limit + 1);
+    let mut command = adb::shell_command(&target, root, &script)?;
+    let result = tokio::time::timeout(Duration::from_secs(25), command.output())
+        .await
+        .map_err(|_| "读取预览超时，请检查设备连接")?
+        .map_err(adb::process_error)?;
+    if !result.status.success() {
+        let error = String::from_utf8_lossy(&result.stderr);
+        return Err(if error.trim().is_empty() {
+            "无法读取该文件，请检查文件类型和权限".into()
+        } else {
+            error.trim().to_owned()
+        });
+    }
+    Ok(Response::new(result.stdout))
+}
+
+struct DroppedFile {
+    file: NamedTempFile,
+    size: u64,
+    written: std::sync::Mutex<u64>,
+}
+impl Resource for DroppedFile {}
+
+impl DroppedFile {
+    fn append(&self, offset: u64, bytes: &[u8]) -> Result<(), String> {
+        let mut written = self.written.lock().map_err(|e| e.to_string())?;
+        if *written != offset || bytes.len() as u64 > self.size - *written {
+            return Err("拖入文件的分块顺序或大小异常".into());
+        }
+        self.file
+            .as_file()
+            .write_all(bytes)
+            .map_err(|e| e.to_string())?;
+        *written += bytes.len() as u64;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn begin_file_drop(window: WebviewWindow, size: u64) -> Result<u32, String> {
+    let file = NamedTempFile::new().map_err(|e| e.to_string())?;
+    Ok(window.resources_table().add(DroppedFile {
+        file,
+        size,
+        written: Default::default(),
+    }))
+}
+
+#[tauri::command]
+pub async fn append_file_drop(window: WebviewWindow, request: Request<'_>) -> Result<(), String> {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    let rid = header("x-file-id")
+        .and_then(|v| v.parse().ok())
+        .ok_or("无效的拖入文件编号")?;
+    let offset = header("x-file-offset")
+        .and_then(|v| v.parse().ok())
+        .ok_or("无效的文件偏移量")?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("无效的文件分块".into());
+    };
+    let file = window
+        .resources_table()
+        .get::<DroppedFile>(rid)
+        .map_err(|e| e.to_string())?;
+    file.append(offset, bytes)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum TransferLocal {
+    Path(PathBuf),
+    Drop { rid: u32 },
+}
+
+#[tauri::command]
 pub async fn transfer_file(
     window: WebviewWindow,
     id: String,
@@ -667,13 +865,13 @@ pub async fn transfer_file(
     root: bool,
     direction: String,
     remote: String,
-    local: PathBuf,
+    local: TransferLocal,
     folder: Option<bool>,
 ) -> Result<(), String> {
     target.transport_id = None;
     let path = file_path(&remote)?;
-    match direction.as_str() {
-        "download" => {
+    match (direction.as_str(), local) {
+        ("download", TransferLocal::Path(local)) => {
             download(
                 Some(&window),
                 &id,
@@ -685,7 +883,28 @@ pub async fn transfer_file(
             )
             .await
         }
-        "upload" => upload(Some(&window), &id, &target, root, path, &local).await,
+        ("upload", TransferLocal::Path(local)) => {
+            upload(Some(&window), &id, &target, root, path, &local, None).await
+        }
+        ("upload", TransferLocal::Drop { rid }) => {
+            let dropped = window
+                .resources_table()
+                .get::<DroppedFile>(rid)
+                .map_err(|e| e.to_string())?;
+            if *dropped.written.lock().map_err(|e| e.to_string())? != dropped.size {
+                return Err("拖入的文件尚未读取完整".into());
+            }
+            upload(
+                Some(&window),
+                &id,
+                &target,
+                root,
+                path,
+                dropped.file.path(),
+                None,
+            )
+            .await
+        }
         _ => Err("不支持的传输方向".into()),
     }
 }
@@ -693,6 +912,41 @@ pub async fn transfer_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_text_in_its_original_encoding() {
+        assert_eq!(encode_text("x", "UTF-8", true).unwrap(), b"\xef\xbb\xbfx");
+        assert_eq!(encode_text("", "UTF-8", false).unwrap(), b"");
+        assert_eq!(
+            encode_text("中", "UTF-16LE", true).unwrap(),
+            [255, 254, 45, 78]
+        );
+        assert_eq!(
+            encode_text("中", "UTF-16BE", true).unwrap(),
+            [254, 255, 78, 45]
+        );
+        assert_eq!(encode_text("中", "GB18030", false).unwrap(), [0xd6, 0xd0]);
+        assert!(encode_text(&"a".repeat(2 * 1024 * 1024 + 1), "UTF-8", false).is_err());
+    }
+
+    #[test]
+    fn dropped_files_require_ordered_chunks_and_cleanup() {
+        let file = NamedTempFile::new().unwrap();
+        let path = file.path().to_owned();
+        let drop = DroppedFile {
+            file,
+            size: 4,
+            written: Default::default(),
+        };
+        assert!(drop.append(1, b"x").is_err());
+        drop.append(0, b"ab").unwrap();
+        assert!(drop.append(0, b"ab").is_err());
+        assert!(drop.append(2, b"cde").is_err());
+        drop.append(2, b"cd").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcd");
+        std::mem::drop(drop);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn download_distinguishes_file_changes_from_incomplete_data() {
@@ -790,12 +1044,12 @@ mod tests {
             let fixture = b"adBTool\0\x01\r\n".repeat(110_001);
             std::fs::write(&source, &fixture).map_err(|error| error.to_string())?;
             let remote = format!("{directory}/中文 测试.dat");
-            upload(None, "test", &target, false, &remote, &source).await?;
+            upload(None, "test", &target, false, &remote, &source, None).await?;
             let entries = list_files(target.clone(), false, directory.clone()).await?;
             if entries.len() != 1 || entries[0].name != "中文 测试.dat" {
                 return Err("expected the uploaded file in the test directory".to_owned());
             }
-            if upload(None, "test", &target, false, &remote, &source)
+            if upload(None, "test", &target, false, &remote, &source, None)
                 .await
                 .is_ok()
             {

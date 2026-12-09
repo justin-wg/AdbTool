@@ -207,7 +207,7 @@ pub async fn mdns_services() -> Result<Vec<(u16, String)>, String> {
     Ok(lists)
 }
 
-async fn request(port: u16, service: &'static str) -> Option<String> {
+pub(crate) async fn request(port: u16, service: &'static str) -> Option<String> {
     timeout(PROBE_TIMEOUT, async move {
         let mut socket = TcpStream::connect((LOCAL, port)).await.ok()?;
         socket

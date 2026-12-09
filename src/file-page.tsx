@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type DragEvent } from "react";
 import { createPortal } from "react-dom";
+import { Resource } from "@tauri-apps/api/core";
+import { FilePreview } from "./file-preview";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, ChartBar, CircleCheck, Download, File as FileIcon, Folder, FolderOpen, FolderPlus, House, LayoutGrid, Link, List, Pencil, RefreshCw, Shield, Table2, Trash2, Upload } from "lucide-react";
@@ -20,17 +22,28 @@ export function useTransfers() {
     });
     return () => { void subscription.then((unsubscribe) => unsubscribe()).catch(() => undefined); };
   }, []);
-  return { tasks, start: async (device: Device, root: boolean, direction: Task["direction"], name: string, remote: string, local: string, folder = false) => {
+  return { tasks, start: async (device: Device, root: boolean, direction: Task["direction"], name: string, remote: string, local: string | File, folder = false) => {
     const id = crypto.randomUUID();
     setTasks((items) => [{ id, name, device: device.name, direction, state: "active" }, ...items]);
+    let staged: Resource | undefined;
     try {
-      await request("transfer_file", { id, target: device.target, root, direction, remote, local, folder });
+      if (typeof local !== "string") {
+        staged = new Resource(await request<number>("begin_file_drop", { size: local.size }));
+        const chunkSize = 1024 * 1024;
+        for (let offset = 0; offset < local.size; offset += chunkSize) {
+          const data = await local.slice(offset, offset + chunkSize).arrayBuffer();
+          await request("append_file_drop", data, { headers: {
+            "x-file-id": String(staged.rid), "x-file-offset": String(offset),
+          } });
+        }
+      }
+      await request("transfer_file", { id, target: device.target, root, direction, remote, local: staged ? { rid: staged.rid } : local, folder });
       setTasks((items) => items.map((item) => item.id === id ? { ...item, state: "done" } : item));
       return true;
     } catch (error) {
       setTasks((items) => items.map((item) => item.id === id ? { ...item, state: "error", error: message(error) } : item));
       return false;
-    }
+    } finally { await staged?.close().catch(() => undefined); }
   } };
 }
 
@@ -57,6 +70,8 @@ export function Files({ device, permission, transfers, notify }: {
   const [name, setName] = useState("");
   const [operationError, setOperationError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<Entry>();
+  const [dropDirectory, setDropDirectory] = useState<string>();
   const [queueOpen, setQueueOpen] = useState(false);
   const pages = usePages(entries.length, JSON.stringify([path, view]));
   const queuePages = usePages(transfers.tasks.length, String(queueOpen));
@@ -113,6 +128,37 @@ export function Files({ device, permission, transfers, notify }: {
     } catch (reason) { notify(message(reason)); }
   }
 
+  function openEntry(item: Entry) {
+    setMenu(undefined);
+    if (item.kind === "dir") navigate(remoteJoin(path, item.name));
+    else setPreview(item);
+  }
+
+  function dragTarget(event: DragEvent) {
+    const folder = (event.target as Element).closest<HTMLElement>("[data-folder]")?.dataset.folder;
+    return folder ? remoteJoin(path, folder) : path;
+  }
+
+  async function dropFiles(event: DragEvent) {
+    event.preventDefault();
+    setDropDirectory(undefined);
+    if (loading || error) return;
+    const directory = dragTarget(event);
+    const files = Array.from(event.dataTransfer.files);
+    if (Array.from(event.dataTransfer.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+      notify("请拖入普通文件，暂不支持上传文件夹。");
+      return;
+    }
+    if (!files.length) return;
+    setMenu(undefined);
+    let uploaded = 0;
+    for (const file of files) {
+      if (await transfers.start(device, root, "upload", file.name, remoteJoin(directory, file.name), file)) uploaded++;
+    }
+    if (uploaded) setReload(n => n + 1);
+    notify(uploaded === files.length ? `已上传 ${uploaded} 个文件到 ${directory}` : `已上传 ${uploaded} / ${files.length} 个文件，失败原因可在传输队列查看`);
+  }
+
   function action(type: FileOperation, item?: Entry) {
     if (type !== "new_folder" && !item) return;
     setMenu(undefined);
@@ -156,8 +202,8 @@ export function Files({ device, permission, transfers, notify }: {
   function fileButton(item: Entry, grid = false) {
     const Icon = item.kind === "dir" ? Folder : item.kind === "link" ? Link : FileIcon;
     return <button type="button" className={grid ? "file-tile" : "file-name"} aria-pressed={selected === item.name}
-      onClick={() => setSelected(item.name)} onDoubleClick={() => { if (item.kind === "dir") navigate(remoteJoin(path, item.name)); }}
-      onKeyDown={(event) => { keyboardContext(event, item); if (event.key === "Enter" && item.kind === "dir") navigate(remoteJoin(path, item.name)); }}>
+      onClick={() => setSelected(item.name)}
+      onKeyDown={(event) => { keyboardContext(event, item); if (event.key === "Enter") { event.preventDefault(); openEntry(item); } }}>
       <Icon size={grid ? 32 : 16} /><span>{item.name}</span>
     </button>;
   }
@@ -172,7 +218,16 @@ export function Files({ device, permission, transfers, notify }: {
       <Button icon={FolderPlus} onClick={() => action("new_folder")} disabled={loading}>新建文件夹</Button>
       <Button icon={Upload} variant="primary" disabled={loading} onClick={() => void transfer("upload")}>上传文件</Button>
     </Heading>
-    <div className="file-layout">
+    <div className="file-layout" data-dragging={!!dropDirectory}
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = loading || error ? "none" : "copy";
+        if (!loading && !error) setDropDirectory(dragTarget(event));
+      }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropDirectory(undefined); }}
+      onDrop={event => void dropFiles(event).catch(reason => notify(message(reason)))}>
+      {dropDirectory && <div role="status" className="drop-destination"><Upload size={16} />松开上传到 {dropDirectory}</div>}
       <div className="file-main">
         <form className="path-bar panel" onSubmit={(event) => { event.preventDefault(); navigate(address); }}>
           <Button icon={House} aria-label="返回 /sdcard" title="返回 /sdcard" onClick={() => navigate(initialPath)} />
@@ -188,9 +243,11 @@ export function Files({ device, permission, transfers, notify }: {
         <section className="panel table-panel file-surface" tabIndex={0} aria-label="当前目录文件"
           onContextMenu={pointerContext} onKeyDown={(event) => keyboardContext(event)}>
           {view === "grid" ? <ul ref={pages.listRef} className="file-grid">{shown.map((item) => <li key={item.name}
+            data-folder={item.kind === "dir" ? item.name : undefined} data-drop-target={!!dropDirectory && item.kind === "dir" && dropDirectory === remoteJoin(path, item.name)} onDoubleClick={() => openEntry(item)}
             onContextMenu={(event) => pointerContext(event, item)}>{fileButton(item, true)}</li>)}</ul> :
             <table><thead><tr><th scope="col">名称</th>{view === "details" && <th scope="col">修改时间</th>}<th scope="col">大小</th></tr></thead>
-              <tbody ref={pages.listRef}>{shown.map((item) => <tr key={item.name} data-selected={selected === item.name} onContextMenu={(event) => pointerContext(event, item)}>
+              <tbody ref={pages.listRef}>{shown.map((item) => <tr key={item.name} data-selected={selected === item.name} data-folder={item.kind === "dir" ? item.name : undefined} data-drop-target={!!dropDirectory && item.kind === "dir" && dropDirectory === remoteJoin(path, item.name)}
+                onDoubleClick={() => openEntry(item)} onContextMenu={(event) => pointerContext(event, item)}>
                 <td>{fileButton(item)}</td>
                 {view === "details" && <td className="file-date">{item.modified ? new Date(item.modified * 1000).toLocaleString("zh-CN", { hour12: false }) : "—"}</td>}
                 <td>{item.kind === "dir" ? "—" : bytes(item.size)}</td>
@@ -199,7 +256,7 @@ export function Files({ device, permission, transfers, notify }: {
           {!entries.length && !error && <Empty icon={FolderOpen} title={loading ? "正在读取目录" : "文件夹为空"} />}
         </section>
         <div className="panel selected-bar">
-          <span className="muted">{entry ? "已选 1 项" : "选择文件或文件夹"}</span>
+          <span className="muted">{entry ? "已选 1 项" : "双击打开 · 拖入上传"}</span>
           <div className="actions">
             {entry?.kind === "dir" && <Button icon={FolderOpen} variant="ghost" onClick={() => navigate(remoteJoin(path, entry.name))}>打开文件夹</Button>}
             <Button icon={Download} variant="ghost" disabled={!entry || loading} onClick={() => void transfer("download", entry)}>{entry?.kind === "dir" ? "下载为 TAR" : "下载"}</Button>
@@ -209,6 +266,9 @@ export function Files({ device, permission, transfers, notify }: {
         </div>
       </div>
     </div>
+    {preview && <FilePreview target={device.target} root={root} path={remoteJoin(path, preview.name)}
+      regular={preview.kind === "file"} saved={() => setReload(n => n + 1)}
+      close={() => setPreview(undefined)} download={() => void transfer("download", preview)} />}
     {queueOpen && <Modal title="传输队列" close={() => setQueueOpen(false)}>
       <div className="dialog-body transfer-panel"><Pager model={queuePages} label="传输任务" />
         <h3><Badge tone="accent">{transfers.tasks.filter((item) => item.state === "active").length} 项进行中</Badge></h3>

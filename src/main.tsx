@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ArrowUpRight, CircleCheck, Folder, Info, LayoutGrid, Monitor, Pencil, Plus, Power, RefreshCw, RotateCw, Server, Smartphone, Terminal, Usb, Wifi, X } from "lucide-react";
-import { deviceHistoryKey, devicesWithHistory, deviceState, message, outputOf, parseProperties, quickAddress, readDeviceHistory, rememberDevices, request, targetKey, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type DeviceList, type FrameSize, type Target } from "./adb";
+import { canDisconnect, deviceSorts, sortDevices, type DeviceSort, deviceHistoryKey, devicesWithHistory, deviceState, message, outputOf, parseProperties, quickAddress, readDeviceHistory, rememberDevices, request, targetKey, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type DeviceList, type FrameSize, type Target } from "./adb";
 import { Apps, AppLauncher, Connect, Details, openMirror, permissionLabel } from "./device-pages";
 import { Files, useTransfers } from "./file-page";
 import { GuidePage } from "./guide-page";
@@ -125,6 +125,15 @@ function App() {
   const [adbPort, setAdbPort] = useState(0);
   const [adbError, setAdbError] = useState("");
   const [detecting, setDetecting] = useState(true);
+  const [order, setOrder] = useState<DeviceSort>(() => {
+    try {
+      const saved = localStorage.getItem("adbtool-device-sort");
+      if (saved === "name" || saved === "connection") return saved;
+    } catch { /* Use the default when storage is unavailable. */ }
+    return "online";
+  });
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectGroup, setDisconnectGroup] = useState<Device[]>([]);
   const [chosen, setChosen] = useState<Target>();
   const [tab, setTab] = useState<Tab>("info");
   const [connectOpen, setConnectOpen] = useState(false);
@@ -167,7 +176,19 @@ function App() {
     try { localStorage.setItem(deviceHistoryKey, JSON.stringify(history)); } catch { /* Storage may be disabled. */ }
   }, [history]);
 
-  const devices = devicesWithHistory(liveDevices, history);
+  const devices = sortDevices(devicesWithHistory(liveDevices, history), order);
+  const wireless = devices.filter(canDisconnect);
+  async function disconnect(items: Device[]) {
+    if (disconnecting || !items.length) return;
+    setDisconnecting(true);
+    setDisconnectGroup([]);
+    try {
+      const results = await Promise.allSettled(items.map(d => request("disconnect_device", { target: d.target })));
+      const failures = results.flatMap((result, i) => result.status === "rejected" ? [items[i].name + " · " + message(result.reason)] : []);
+      await reloadDevices();
+      toast.notify([`已断开 ${items.length - failures.length} 台 Wi-Fi 设备`, ...failures].join("\n"));
+    } finally { setDisconnecting(false); }
+  }
   const device = (chosen && (devices.find((item) => targetKey(item.target) === targetKey(chosen)) ||
     devices.find((item) => item.target.serial === chosen.serial))) ??
     devices.find((item) => item.state === "device") ?? devices[0];
@@ -245,16 +266,33 @@ function App() {
     <div className="workspace">
       <aside className="devices">
         <div className="devices-head"><h2>设备</h2><Badge>{online} 台在线</Badge></div>
+        <div className="device-sort">
+          <select aria-label="设备排序" value={order} onChange={e => {
+            const next = e.target.value as DeviceSort;
+            setOrder(next);
+            try { localStorage.setItem("adbtool-device-sort", next); } catch { /* Keep the session order. */ }
+          }}>{Object.entries(deviceSorts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
+          {!!wireless.length && <Button variant="ghost" title="断开全部 Wi-Fi 设备" disabled={disconnecting}
+            onClick={() => setDisconnectGroup(wireless)}>断开全部</Button>}
+        </div>
         <div className="device-list" aria-label="已发现的安卓设备">
           {devices.map((d) => {
             const key = targetKey(d.target);
             const address = d.connection === "Wi-Fi" ? d.endpoint || (/^(\[[^\]]+\]|[^:]+):\d+$/.test(d.target.serial) ? d.target.serial : "") : "";
             const Icon = d.connection === "Wi-Fi" ? Wifi : d.connection === "USB" ? Smartphone : Monitor;
-            return <button key={key} type="button" className="device" aria-pressed={selected === key} onClick={() => setChosen(d.target)} title={d.target.serial}>
-              <span className="icon-tile"><Icon size={17} /></span>
-              <span className="device-label"><strong>{d.name}</strong><small>{d.connection} · {deviceState(d.state)}{d.target.server_port && d.target.server_port !== 5037 ? ` · ${d.target.server_port}` : ""}</small>{address && <small className="device-address" title={address}>{address}</small>}</span>
-              <i className={`status-dot ${d.state === "device" ? "online" : d.state === "unauthorized" ? "waiting" : ""}`} />
-            </button>;
+            const stateClass = d.state === "device" ? "online" : d.state === "offline" ? "offline" : "waiting";
+            return <div className="device-row" key={key}>
+              <button type="button" className="device" aria-pressed={selected === key} onClick={() => setChosen(d.target)} title={d.target.serial}>
+                <span className="icon-tile"><Icon size={17} /></span>
+                <span className="device-label">
+                  <strong>{d.name}</strong>
+                  <small title={d.target.server_port ? `ADB 服务端口 ${d.target.server_port}` : undefined}><span className={`connection-state ${stateClass}`}><i className={`status-dot ${stateClass}`} />{deviceState(d.state)}</span> · {d.connection}{d.target.server_port && d.target.server_port !== 5037 ? ` · ${d.target.server_port}` : ""}</small>
+                  {address && <small className="device-address" title={address}>{address}</small>}
+                </span>
+              </button>
+              {canDisconnect(d) && <Button variant="ghost" className="disconnect-device" aria-label={`断开 ${d.name} 的 Wi-Fi 连接`}
+                disabled={disconnecting} onClick={() => void disconnect([d])}>断开</Button>}
+            </div>;
           })}
           {!devices.length && <p>{detecting ? "正在发现设备" : "暂无设备"}</p>}
         </div>
@@ -307,6 +345,15 @@ function App() {
       </main>
     </div>
     <footer className="app-foot"><span><i className={`status-dot ${online ? "online" : ""}`} />{online} 台在线{unauthorized > 0 && ` · ${unauthorized} 台待授权`}</span><UpdatePanel version={appVersion} /><span title={adbPath || undefined}>{adbVersion && <CircleCheck size={13} />}{adbFromPath == null ? "ADB" : adbFromPath ? "系统 ADB" : "内置 ADB"}{adbVersion ? ` ${adbVersion} · 端口 ${device?.target.server_port ?? adbPort}` : ""}</span></footer>
+    {!!disconnectGroup.length && <Modal title="断开全部 Wi-Fi 设备？" close={() => setDisconnectGroup([])}>
+      <div className="dialog-body">
+        <p>将断开这 {disconnectGroup.length} 台 Wi-Fi 设备，正在进行的投屏和传输也会中断。</p>
+        <footer className="dialog-actions">
+          <Button onClick={() => setDisconnectGroup([])}>取消</Button>
+          <Button variant="danger" onClick={() => void disconnect(disconnectGroup)}>确认断开</Button>
+        </footer>
+      </div>
+    </Modal>}
     {connectOpen && <Connect devices={liveDevices} notify={toast.notify} refresh={() => void reloadDevices()} close={() => setConnectOpen(false)} />}
     {editing && <Modal title="设备名称备注" description={editing.serial} close={() => setEditing(undefined)}>
       <form className="dialog-body" onSubmit={(event) => {

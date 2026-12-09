@@ -383,6 +383,38 @@ pub async fn list_lan_devices() -> Result<Vec<LanService>, String> {
     Ok(services)
 }
 
+fn listed_wireless_target(target: &Target, listing: &str) -> bool {
+    parse_devices(listing, target.server_port)
+        .iter()
+        .any(|device| {
+            device.connection == "Wi-Fi"
+                && device.target.serial == target.serial
+                && device.target.transport_id == target.transport_id
+        })
+}
+
+#[tauri::command]
+pub async fn disconnect_device(target: Target) -> Result<(), String> {
+    target.validate()?;
+    let listing = adb_service::request(target.server_port, "host:devices-l")
+        .await
+        .ok_or("无法核对当前 ADB 连接，请刷新设备列表")?;
+    if !listed_wireless_target(&target, &listing) {
+        return Err("此 Wi-Fi 连接已变更，请刷新设备列表".into());
+    }
+    let mut process = command_at_port(target.server_port);
+    process.args(["disconnect", &target.serial]);
+    let text = output(process, SHORT).await?.checked()?;
+    if !text.trim_start().starts_with("disconnected ") {
+        return Err(if text.trim().is_empty() {
+            "ADB 未确认断开连接".into()
+        } else {
+            text.trim().into()
+        });
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn connect_device(
     address: String,
@@ -1316,6 +1348,18 @@ pub async fn check_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_disconnect_the_exact_wireless_transport() {
+        let listing = "192.0.2.5:5555 device transport_id:7\nadb-unit._adb-tls-connect._tcp device transport_id:8\nusb:123 device usb:1-1 transport_id:9\nemulator-5554 device transport_id:10";
+        let devices = parse_devices(listing, 5038);
+        for (index, device) in devices.iter().enumerate() {
+            assert_eq!(listed_wireless_target(&device.target, listing), index < 2);
+        }
+        let mut replaced = devices[0].target.clone();
+        replaced.transport_id = Some(12);
+        assert!(!listed_wireless_target(&replaced, listing));
+    }
 
     #[test]
     fn wifi_sidebar_uses_connect_service_on_its_own_server() {

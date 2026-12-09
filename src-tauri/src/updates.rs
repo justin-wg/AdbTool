@@ -122,6 +122,7 @@ async fn latest_release() -> Result<Release, String> {
     let mut response = github_client()?
         .get(API)
         .header("Accept", "application/vnd.github+json")
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .timeout(Duration::from_secs(20))
         .send()
         .await

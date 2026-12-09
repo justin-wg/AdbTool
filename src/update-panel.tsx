@@ -9,10 +9,11 @@ type Asset = { name: string; size: number };
 type Offer = { tag: string; assets: Asset[] };
 type Status = "checking" | "current" | "available" | "downloading" | "installing" | "saved" | "error";
 
-function packageLabel(name: string) {
-  if (name.endsWith(".dmg")) return "下载、安装并重启";
-  return name.endsWith("-setup.exe") ? "Windows 安装版 · 安装并重启" : "Windows 单文件版";
+function packageKind(name: string) {
+  if (name.endsWith(".dmg")) return "dmg";
+  return name.endsWith("-setup.exe") ? "setup" : "portable";
 }
+const packageLabels = { dmg: "下载、安装并重启", setup: "Windows 安装版 · 安装并重启", portable: "Windows 单文件版" };
 
 export function UpdatePanel({ version }: { version: string }) {
   const [open, setOpen] = useState(false);
@@ -52,15 +53,23 @@ export function UpdatePanel({ version }: { version: string }) {
     busy.current = true;
     setPercent(0);
     setError("");
-    setStatus("downloading");
+    setStatus("checking");
+    setOffer(null);
     try {
+      const latest = await request<Offer | null>("check_update");
+      setOffer(latest);
+      if (!latest) { setStatus("current"); return; }
+      const kind = packageKind(asset.name);
+      const selected = latest.assets.find(item => packageKind(item.name) === kind);
+      if (!selected) throw new Error(`最新版本 ${latest.tag} 未提供所选格式的下载包。`);
+      setStatus("downloading");
       const progress = new Channel<number>();
-      const automatic = asset.name.endsWith(".dmg") || asset.name.endsWith("-setup.exe");
+      const automatic = kind !== "portable";
       progress.onmessage = value => {
         setPercent(value);
         if (automatic && value === 100) setStatus("installing");
       };
-      setSaved(await request<string>("download_update", { tag: offer.tag, name: asset.name, progress }));
+      setSaved(await request<string>("download_update", { tag: latest.tag, name: selected.name, progress }));
       setStatus(automatic ? "installing" : "saved");
     } catch (e) { fail(e); }
     finally { busy.current = false; }
@@ -79,7 +88,7 @@ export function UpdatePanel({ version }: { version: string }) {
     : status === "error" ? "更新失败" : status === "downloading" ? `下载中 ${percent}%`
     : status === "installing" ? "正在安装更新" : status === "saved" ? "更新包已下载" : "检查更新";
   return <>
-    <button type="button" className="update-entry" onClick={() => { setOpen(true); if (status === "current") void check(); }}>
+    <button type="button" className="update-entry" onClick={() => { setOpen(true); if (status === "current" || status === "available") void check(); }}>
       ADB 工具集 {version && `v${version}`} · {caption}
     </button>
     {!open && status === "error" && !dismissed && <div className="update-notice" role="status">
@@ -102,7 +111,7 @@ export function UpdatePanel({ version }: { version: string }) {
         <div className="dialog-actions">
           {offer && (status === "available" || status === "error") && offer.assets.map(asset =>
             <Button key={asset.name} icon={Download} onClick={() => void download(asset)}>
-              {packageLabel(asset.name)} · {(asset.size / 1048576).toFixed(1)} MiB
+              {packageLabels[packageKind(asset.name)]} · {(asset.size / 1048576).toFixed(1)} MiB
             </Button>)}
           {status === "saved" && <Button icon={FolderOpen} onClick={() => void request("open_downloads").catch(e => setError(message(e)))}>打开下载文件夹</Button>}
           {status !== "checking" && status !== "downloading" && status !== "installing" && <Button icon={RefreshCw} onClick={() => void check()}>重新检查</Button>}

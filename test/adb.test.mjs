@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appLabel, defaultMirrorQuality, devicesWithHistory, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, readDeviceHistory, readMirrorQuality, rememberDevices, remoteJoin, scrcpyVirtualDisplayId } from "../src/adb.ts";
+import { appLabel, canDisconnect, sortDevices, defaultMirrorQuality, devicesWithHistory, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, readDeviceHistory, readMirrorQuality, rememberDevices, remoteJoin, scrcpyVirtualDisplayId } from "../src/adb.ts";
 import { availability, guideExample, guides } from "../src/commands.ts";
 
 test("device properties keep values intact and skip malformed lines", () => {
@@ -110,4 +110,15 @@ test("Wi-Fi history retains the last resolved endpoint for offline devices", () 
   const history = rememberDevices([], [device]);
   assert.equal(devicesWithHistory([], history)[0].endpoint, device.endpoint);
   assert.equal(rememberDevices(history, [{...device, endpoint: null}]), history);
+});
+
+test("device ordering uses remarks, natural names and live Wi-Fi targets only", () => {
+  const usb = { target: { serial: "usb", server_port: 5037 }, name: "Test 10", connection: "USB", state: "device" };
+  const wifi = { target: { serial: "192.0.2.1:5555", server_port: 5040 }, name: "Phone", connection: "Wi-Fi", state: "device" };
+  const saved = [{ serial: wifi.target.serial, connection: "Wi-Fi", name: "Phone", note: "Test 2" },
+    { serial: "192.0.2.3:5555", connection: "Wi-Fi", name: "Test 1" }];
+  const list = devicesWithHistory([usb, wifi], saved);
+  assert.deepEqual(sortDevices(list, "online").map(d => d.name), ["Test 2", "Test 10", "Test 1"]);
+  assert.deepEqual(sortDevices(list, "name").map(d => d.name), ["Test 1", "Test 2", "Test 10"]);
+  assert.deepEqual(list.filter(canDisconnect).map(d => d.target), [wifi.target]);
 });

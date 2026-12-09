@@ -13,6 +13,8 @@ AdbTool's original source is licensed under [GPL-3.0-only](../LICENSE). The tabl
 
 Local MP4 recording in v0.1.30 uses mp4 0.14.0 by Alfred Gutierrez under the MIT license. [Bundled license](../public/vendor/LICENSE-mp4.txt)
 
+Text editing in v0.1.31 uses encoding_rs 0.8.35 for GB18030. Its license is (Apache-2.0 OR MIT) AND BSD-3-Clause. The release notices archive includes the copyright statement and the Apache, MIT and WHATWG license texts.
+
 ## Binary distribution
 
 The v0.1.25 release predates the project's GPL declaration. Its published materials include the application sources and build scripts, the scrcpy license and the ADB notices. A complete set of attributions for embedded components and their corresponding source or relinking materials still needs to be assembled for GPL binary distribution.
