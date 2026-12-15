@@ -232,6 +232,7 @@ fn parse_devices(text: &str, server_port: u16) -> Vec<Device> {
 #[derive(Serialize)]
 pub struct Devices {
     devices: Vec<Device>,
+    tracking: bool,
     adb_version: String,
     adb_path: PathBuf,
     adb_from_path: bool,
@@ -260,9 +261,13 @@ fn attach_mdns_endpoints(devices: &mut [Device], port: u16, text: &str) {
 }
 
 #[tauri::command]
-pub async fn devices() -> Result<Devices, String> {
+pub async fn devices(
+    app: tauri::AppHandle,
+    trackers: tauri::State<'_, adb_service::DeviceTrackers>,
+) -> Result<Devices, String> {
     let adb_version = adb_service::client_version().await?.label.clone();
     let servers = adb_service::discover().await?;
+    let tracking = trackers.sync(&app, &servers);
     let mut devices: Vec<_> = servers
         .into_iter()
         .flat_map(|(port, list)| parse_devices(&list, port))
@@ -301,6 +306,7 @@ pub async fn devices() -> Result<Devices, String> {
     }
     Ok(Devices {
         devices,
+        tracking,
         adb_version,
         adb_path: adb_service::executable(),
         adb_from_path: adb_service::uses_system_adb(),
@@ -791,6 +797,30 @@ pub async fn installed_app_metadata(
     let user = current_android_user(&target).await?;
     let metadata = app_helper(&target, false, "InstalledAppIcons", &[&user.to_string()]).await?;
     Ok(parse_app_metadata(&metadata))
+}
+
+#[tauri::command]
+pub async fn installed_app_icons(
+    target: Target,
+    user: u32,
+    packages: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    if packages.is_empty() || packages.len() > 64 {
+        return Err("图标请求数量无效".into());
+    }
+    let user = user.to_string();
+    let mut args = vec![user.as_str()];
+    for package in &packages {
+        if package != "android" {
+            validate_package(package)?;
+        }
+        args.push(package);
+    }
+    let data = app_helper(&target, false, "InstalledAppIcons", &args).await?;
+    Ok(parse_app_metadata(&data)
+        .into_iter()
+        .filter_map(|(name, info)| info.png.map(|png| (name, png)))
+        .collect())
 }
 
 pub(crate) async fn app_helper(
@@ -1463,7 +1493,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires an explicitly selected Android device with Settings and storage statistics"]
+    #[ignore = "requires an explicitly selected Android device with Settings"]
     async fn app_helper_queries_connected_device() {
         let target = Target {
             serial: std::env::var("ADBTOOL_TEST_DEVICE").unwrap(),
@@ -1473,10 +1503,25 @@ mod tests {
         let package = "com.android.settings";
         let metadata = installed_app_metadata(target.clone()).await.unwrap();
         assert!(metadata[package].label.is_some());
-        assert!(metadata[package].png.is_some());
+        assert!(metadata[package].png.is_none());
+        let user = current_android_user(&target).await.unwrap();
+        let icons = installed_app_icons(target.clone(), user, vec![package.into()])
+            .await
+            .unwrap();
+        assert!(icons.contains_key(package));
         assert!(metadata[package].version_code.is_some());
         assert!(metadata[package].target_sdk.is_some());
+    }
 
+    #[tokio::test]
+    #[ignore = "requires an explicitly selected Android device with storage statistics"]
+    async fn app_helper_queries_storage_and_services() {
+        let target = Target {
+            serial: std::env::var("ADBTOOL_TEST_DEVICE").unwrap(),
+            transport_id: None,
+            server_port: std::env::var("ADBTOOL_TEST_PORT").unwrap().parse().unwrap(),
+        };
+        let package = "com.android.settings";
         let scan = scan_app_storage(target.clone(), false).await.unwrap();
         assert!(scan.scanned > 0);
         assert!(scan

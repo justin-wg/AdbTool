@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appLabel, canDisconnect, sortDevices, defaultMirrorQuality, devicesWithHistory, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, readDeviceHistory, readMirrorQuality, rememberDevices, remoteJoin, scrcpyVirtualDisplayId } from "../src/adb.ts";
+import { appLabel, startupConnections, canDisconnect, sortDevices, defaultMirrorQuality, devicesWithHistory, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, readDeviceHistory, readMirrorQuality, rememberDevices, remoteJoin, scrcpyVirtualDisplayId } from "../src/adb.ts";
 import { availability, guideExample, guides } from "../src/commands.ts";
 
 test("device properties keep values intact and skip malformed lines", () => {
@@ -121,4 +121,32 @@ test("device ordering uses remarks, natural names and live Wi-Fi targets only", 
   assert.deepEqual(sortDevices(list, "online").map(d => d.name), ["Test 2", "Test 10", "Test 1"]);
   assert.deepEqual(sortDevices(list, "name").map(d => d.name), ["Test 1", "Test 2", "Test 10"]);
   assert.deepEqual(list.filter(canDisconnect).map(d => d.target), [wifi.target]);
+});
+
+test("startup retries only offline Wi-Fi records and deduplicates serials and resolved endpoints", () => {
+  const saved = (serial, endpoint, connection = "Wi-Fi") => ({ serial, name: "Test", endpoint, connection });
+  const history = [
+    saved("usb", "192.0.2.8:5555", "USB"), saved("emulator-5554", undefined, "模拟器"),
+    saved("192.0.2.1:5555"), saved("192.0.2.2:5555"), saved("192.0.2.3:5555"),
+    saved("phone.local:8888", "192.0.2.4:8888"), saved("192.0.2.4:8888"),
+    saved("adb-test._adb-tls-connect._tcp", "[fd00::9]:40001"), saved("[fd00::9]:40001"),
+    saved("invalid"), saved("test:0"), saved("bad:65536"), saved("-bad:123"), saved("bad host:5555"),
+  ];
+  const live = [
+    { target: { serial: "192.0.2.1:5555" }, state: "unauthorized" },
+    { target: { serial: "192.0.2.2:5555" }, state: "offline" },
+    { target: { serial: "adb-other._adb-tls-connect._tcp" }, state: "device", endpoint: "192.0.2.3:5555" },
+  ];
+  assert.deepEqual(startupConnections(history, live).map(item => item.address),
+    ["192.0.2.2:5555", "phone.local:8888", "[fd00::9]:40001"]);
+});
+
+test("reconnecting by an mDNS device's address preserves its note and avoids duplicate history", () => {
+  const endpoint = "192.0.2.12:37221";
+  const history = [{ serial: "adb-test._adb-tls-connect._tcp", name: "Test", note: "展厅", connection: "Wi-Fi", endpoint }];
+  const wifi = { target: { serial: endpoint, server_port: 5037 }, name: "Headset", connection: "Wi-Fi", state: "device", endpoint };
+  const updated = rememberDevices(history, [wifi]);
+  assert.deepEqual(updated, [{ ...history[0], name: wifi.name, serial: endpoint }]);
+  assert.equal(devicesWithHistory([wifi], updated)[0].name, "展厅");
+  assert.deepEqual(startupConnections(updated, [wifi]), []);
 });

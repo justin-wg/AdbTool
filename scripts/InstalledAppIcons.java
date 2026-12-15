@@ -21,7 +21,7 @@ public final class InstalledAppIcons {
 
     public static void main(String[] args) {
         try {
-            readMetadata(systemContext(Integer.parseInt(args[0])));
+            readMetadata(systemContext(Integer.parseInt(args[0])), args);
         } catch (Exception error) {
             error.printStackTrace();
             System.exit(1);
@@ -39,7 +39,7 @@ public final class InstalledAppIcons {
                 .invoke(context, user, 0);
     }
 
-    private static void readMetadata(Context context) {
+    private static void readMetadata(Context context, String[] args) {
         PackageManager packages = context.getPackageManager();
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         Map<String, ResolveInfo> activities = new HashMap<>();
@@ -50,15 +50,26 @@ public final class InstalledAppIcons {
             }
         }
 
+        if (args.length > 1) {
+            for (int i = 1; i < args.length; i++) {
+                String name = args[i];
+                try {
+                    ApplicationInfo app = packages.getApplicationInfo(name, 0);
+                    System.out.println(name + "\t\t" + loadIcon(packages, app, activities.get(name)));
+                } catch (PackageManager.NameNotFoundException ignored) {
+                    // The app may have been uninstalled during this batch.
+                }
+            }
+            return;
+        }
         for (PackageInfo info : packages.getInstalledPackages(0)) {
             ApplicationInfo app = info.applicationInfo;
             ResolveInfo activity = activities.get(info.packageName);
             String label = app == null ? "" : loadLabel(packages, app, activity);
-            String png = app == null ? "" : loadIcon(packages, app, activity);
             long versionCode = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : (info.versionCode & 0xffffffffL);
             int minSdk = app != null && Build.VERSION.SDK_INT >= 24 ? app.minSdkVersion : 0;
             int targetSdk = app == null ? 0 : app.targetSdkVersion;
-            System.out.println(info.packageName + "\t" + label + "\t" + png + "\t" + field(info.versionName)
+            System.out.println(info.packageName + "\t" + label + "\t\t" + field(info.versionName)
                     + "\t" + versionCode + "\t" + info.firstInstallTime + "\t" + info.lastUpdateTime
                     + "\t" + minSdk + "\t" + targetSdk);
         }

@@ -5,7 +5,7 @@ export interface FrameSize { width: number; height: number }
 export interface Device { target: Target; name: string; state: string; connection: string; endpoint?: string | null; product: string | null }
 export interface SavedDevice { serial: string; name: string; connection: string; endpoint?: string; note?: string }
 export const deviceHistoryKey = "adbtool-device-history";
-export interface DeviceList { devices: Device[]; adb_version: string; adb_path: string; adb_from_path: boolean; server_port: number }
+export interface DeviceList { devices: Device[]; tracking: boolean; adb_version: string; adb_path: string; adb_from_path: boolean; server_port: number }
 export interface Section { key: string; source: string; result: { ok: boolean; text: string; error: string } }
 export interface DeviceInfo { permission: "shell" | "su" | "adbd"; su_available: boolean; sections: Section[] }
 export interface AndroidApp { package: string; component: string | null; system: boolean; user_id: number; enabled: boolean; can_toggle: boolean }
@@ -26,6 +26,17 @@ export interface AppStorage {
 export interface Entry { name: string; kind: "file" | "dir" | "link"; size: number | null; modified: number | null }
 
 export const request = invoke;
+const pendingConnections = new Map<string, Promise<string>>();
+
+export function connectWireless(address: string, serverPort?: number) {
+  const key = address.toLowerCase();
+  const pending = pendingConnections.get(key);
+  if (pending) return pending;
+  const result = request<string>("connect_device", { address, pairingCode: null, serverPort })
+    .finally(() => pendingConnections.delete(key));
+  pendingConnections.set(key, result);
+  return result;
+}
 export const targetKey = ({ serial, transport_id, server_port }: Target) => `${server_port}|${serial}|${transport_id ?? ""}`;
 export const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -49,15 +60,51 @@ export function readDeviceHistory(raw: string | null): SavedDevice[] {
   } catch { return []; }
 }
 
+export function wirelessAddress(serial: string, endpoint?: string | null) {
+  for (const value of [serial, endpoint]) {
+    if (!value || value.length > 255) continue;
+    const match = /^(?:[a-z0-9_][a-z0-9_.-]*|\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]):(\d{1,5})$/i.exec(value);
+    if (match && +match[1] > 0 && +match[1] <= 65535) return value;
+  }
+  return "";
+}
+
+export function startupConnections(history: SavedDevice[], live: Device[]) {
+  const seen = new Set<string>();
+  for (const d of live) {
+    if (d.state === "offline") continue;
+    seen.add(d.target.serial.toLowerCase());
+    if (d.endpoint) seen.add(d.endpoint.toLowerCase());
+  }
+  const queue = [];
+  for (const item of history) {
+    if (item.connection !== "Wi-Fi") continue;
+    const address = wirelessAddress(item.serial, item.endpoint);
+    const keys = [item.serial, item.endpoint || address, address].map(key => key.toLowerCase());
+    if (!address || keys.some(key => seen.has(key))) continue;
+    keys.forEach(key => seen.add(key));
+    queue.push({ item, address });
+  }
+  return queue;
+}
+
 export function rememberDevices(history: SavedDevice[], devices: Device[]): SavedDevice[] {
   const saved = new Map(history.map((entry) => [entry.serial, entry]));
   let changed = false;
   for (const device of devices) {
     if (device.state !== "device") continue;
     const serial = device.target.serial;
-    const previous = saved.get(serial);
+    // Connecting a wireless-debugging service by IP may change its ADB serial.
+    let previous = saved.get(serial);
+    if (!previous && device.connection === "Wi-Fi" && device.endpoint) {
+      previous = history.find(item => item.connection === "Wi-Fi" && item.endpoint === device.endpoint &&
+        (item.serial.includes("._adb") || serial.includes("._adb")) &&
+        (item.serial === device.endpoint || serial === device.endpoint) &&
+        !devices.some(d => d.target.serial === item.serial));
+      if (previous) saved.delete(previous.serial);
+    }
     const endpoint = device.endpoint ?? previous?.endpoint;
-    if (previous?.name === device.name && previous.connection === device.connection && previous.endpoint === endpoint) continue;
+    if (previous?.serial === serial && previous.name === device.name && previous.connection === device.connection && previous.endpoint === endpoint) continue;
     saved.set(serial, { ...previous, serial, name: device.name, connection: device.connection, ...(endpoint && { endpoint }) });
     changed = true;
   }

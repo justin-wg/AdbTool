@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     env,
     ffi::OsStr,
     net::{Ipv4Addr, TcpListener},
@@ -8,7 +9,7 @@ use std::{
 };
 #[cfg(not(windows))]
 use tauri::path::BaseDirectory;
-use tauri::{App, Manager};
+use tauri::{App, AppHandle, Emitter, Manager};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -207,27 +208,104 @@ pub async fn mdns_services() -> Result<Vec<(u16, String)>, String> {
     Ok(lists)
 }
 
+async fn open_service(port: u16, service: &str) -> Option<TcpStream> {
+    let mut socket = TcpStream::connect((LOCAL, port)).await.ok()?;
+    socket
+        .write_all(format!("{:04x}{service}", service.len()).as_bytes())
+        .await
+        .ok()?;
+    let mut header = [0u8; 4];
+    socket.read_exact(&mut header).await.ok()?;
+    (&header == b"OKAY").then_some(socket)
+}
+
+async fn read_frame(socket: &mut TcpStream) -> Option<String> {
+    let mut header = [0u8; 4];
+    socket.read_exact(&mut header).await.ok()?;
+    let length = u16::from_str_radix(std::str::from_utf8(&header).ok()?, 16).ok()?;
+    let mut payload = vec![0; usize::from(length)];
+    socket.read_exact(&mut payload).await.ok()?;
+    String::from_utf8(payload).ok()
+}
+
 pub(crate) async fn request(port: u16, service: &'static str) -> Option<String> {
-    timeout(PROBE_TIMEOUT, async move {
-        let mut socket = TcpStream::connect((LOCAL, port)).await.ok()?;
-        socket
-            .write_all(format!("{:04x}{service}", service.len()).as_bytes())
-            .await
-            .ok()?;
-        let mut header = [0u8; 4];
-        socket.read_exact(&mut header).await.ok()?;
-        if &header != b"OKAY" {
-            return None;
-        }
-        socket.read_exact(&mut header).await.ok()?;
-        let length = u16::from_str_radix(std::str::from_utf8(&header).ok()?, 16).ok()?;
-        let mut payload = vec![0; usize::from(length)];
-        socket.read_exact(&mut payload).await.ok()?;
-        String::from_utf8(payload).ok()
+    timeout(PROBE_TIMEOUT, async {
+        let mut socket = open_service(port, service).await?;
+        read_frame(&mut socket).await
     })
     .await
     .ok()
     .flatten()
+}
+
+// Each local server has its own device stream. The main window still reads a
+// complete snapshot so that transports on other ports and mDNS stay in sync.
+#[derive(Default)]
+pub struct DeviceTrackers(std::sync::Mutex<HashMap<u16, tokio::task::JoinHandle<()>>>);
+
+impl DeviceTrackers {
+    pub fn sync(&self, app: &AppHandle, servers: &[(u16, String)]) -> bool {
+        let mut tasks = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tasks.retain(|port, task| {
+            let keep = !task.is_finished() && servers.iter().any(|(p, _)| p == port);
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+        // Until subscriptions are established, use the short polling interval.
+        let tracking = !servers.is_empty() && tasks.len() == servers.len();
+        for (port, listing) in servers {
+            tasks.entry(*port).or_insert_with(|| {
+                let app = app.clone();
+                let port = *port;
+                let initial = listing.clone();
+                tokio::spawn(async move {
+                    track_devices(port, initial, || {
+                        let _ = app.emit_to("main", "adb-devices-changed", ());
+                    })
+                    .await;
+                })
+            });
+        }
+        tracking
+    }
+
+    pub fn stop(&self) {
+        let mut tasks = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, task) in tasks.drain() {
+            task.abort();
+        }
+    }
+}
+
+async fn track_devices(port: u16, mut previous: String, changed: impl Fn()) {
+    let Ok(Some((mut socket, first))) = timeout(PROBE_TIMEOUT, async {
+        let mut socket = open_service(port, "host:track-devices-l").await?;
+        let first = read_frame(&mut socket).await?;
+        Some((socket, first))
+    })
+    .await
+    else {
+        return;
+    };
+    // ADB sends a full list immediately, then another frame on each change.
+    // Idle connections can legitimately stay silent for hours.
+    let mut frame = Some(first);
+    while let Some(list) = frame {
+        if list != previous {
+            previous = list;
+            changed();
+        }
+        frame = read_frame(&mut socket).await;
+    }
+    changed();
 }
 
 pub async fn compatible(port: u16) -> bool {
@@ -449,6 +527,31 @@ pub async fn discover() -> Result<Vec<(u16, String)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tracker_handles_initial_race_duplicates_empty_frames_and_eof() {
+        let listener = tokio::net::TcpListener::bind((LOCAL, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(read_frame(&mut socket).await.unwrap(), "host:track-devices-l");
+            socket.write_all(b"OKAY").await.unwrap();
+            for list in ["a device", "a device", "a offline", "", ""] {
+                socket
+                    .write_all(format!("{:04x}", list.len()).as_bytes())
+                    .await
+                    .unwrap();
+                socket.write_all(list.as_bytes()).await.unwrap();
+            }
+        });
+        let updates = std::cell::Cell::new(0);
+        let tracking = track_devices(port, String::new(), || {
+            updates.set(updates.get() + 1);
+        });
+        timeout(Duration::from_secs(2), tracking).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(updates.get(), 4);
+    }
 
     #[test]
     fn path_adb_uses_the_first_absolute_executable() {

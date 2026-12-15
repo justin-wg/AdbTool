@@ -51,34 +51,99 @@ fn file_path(path: &str) -> Result<&str, String> {
     Ok(path)
 }
 
-fn parse_entries(result: &str) -> Result<Vec<Entry>, String> {
-    let words: Vec<_> = result.split_terminator('\0').collect();
-    if words.len() % 3 != 0 || (!result.is_empty() && !result.ends_with('\0')) {
-        return Err("设备文件列表格式异常".into());
+fn parse_entries(result: &str, batched: bool) -> Result<Vec<Entry>, String> {
+    const INVALID: &str = "设备文件列表格式异常";
+    if !result.is_empty() && !result.ends_with('\0') {
+        return Err(INVALID.into());
     }
-    let mut entries: Vec<_> = words
-        .chunks_exact(3)
-        .map(|chunk| {
-            let (size, modified) = chunk[1].split_once(':').unwrap_or_default();
-            Entry {
-                name: chunk[2].into(),
-                kind: chunk[0].into(),
-                size: size.parse().ok(),
-                modified: modified.parse().ok(),
+    let mut fields = result.split_terminator('\0');
+    let mut entries = Vec::new();
+    let mut add = |kind: &str, props: &str, name: &str| -> Result<(), String> {
+        if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
+            return Err(INVALID.into());
+        }
+        let (size, modified) = props.split_once(':').ok_or(INVALID)?;
+        let size = size.parse().ok();
+        let modified = modified.parse().ok();
+        if batched && (size.is_none() || modified.is_none()) {
+            return Err(INVALID.into());
+        }
+        entries.push(Entry {
+            name: name.into(),
+            kind: kind.into(),
+            size,
+            modified,
+        });
+        Ok(())
+    };
+    while let Some(kinds) = fields.next() {
+        let properties = fields.next().ok_or(INVALID)?;
+        if !batched {
+            if !matches!(kinds, "file" | "dir" | "link") {
+                return Err(INVALID.into());
             }
-        })
-        .collect();
-    entries.sort_by(|a, b| {
-        (a.kind != "dir")
-            .cmp(&(b.kind != "dir"))
-            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+            add(kinds, properties, fields.next().ok_or(INVALID)?)?;
+            continue;
+        }
+        if kinds.is_empty() || kinds.len() > 128 {
+            return Err(INVALID.into());
+        }
+        let mut props = properties.lines();
+        for kind in kinds.bytes() {
+            let kind = match kind {
+                b'd' => "dir",
+                b'l' => "link",
+                b'f' => "file",
+                _ => return Err(INVALID.into()),
+            };
+            let name = fields.next().and_then(|s| s.strip_prefix("./")).ok_or(INVALID)?;
+            add(kind, props.next().ok_or(INVALID)?, name)?;
+        }
+        if props.next().is_some() {
+            return Err(INVALID.into());
+        }
+    }
+    entries.sort_by_cached_key(|entry| (entry.kind != "dir", entry.name.to_lowercase()));
     Ok(entries)
 }
 
 #[tauri::command]
 pub async fn list_files(target: Target, root: bool, path: String) -> Result<Vec<Entry>, String> {
     let path = shell_quote(device_path(&path)?);
+    // One stat and one NUL-delimited printf per batch. Android may launch an
+    // external process even for printf. Keep shell arguments below ARG_MAX.
+    const BATCH: &str = r##"batch() {
+  [ "$#" = 0 ] && return 0
+  props=$(stat -c "%s:%Y" "$@") || return 1
+  printf "%s\0" "$kinds" "$props" "$@"
+}
+set --
+kinds=
+for f in ./* ./.[!.]* ./..?*; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ -d "$f" ]; then kinds=${kinds}d
+  elif [ -L "$f" ]; then kinds=${kinds}l
+  else kinds=${kinds}f; fi
+  set -- "$@" "$f"
+  if [ "$#" -ge 128 ]; then
+    batch "$@" || exit 1
+    set --
+    kinds=
+  fi
+done
+batch "$@""##;
+    let fast = format!("cd {path} || exit 1; {BATCH}");
+    let result = adb::output(
+        adb::shell_command(&target, root, &fast)?,
+        Duration::from_secs(60),
+    )
+    .await?;
+    if result.ok && result.error.is_empty() {
+        if let Ok(entries) = parse_entries(&result.text, true) {
+            return Ok(entries);
+        }
+    }
+    // Older Android shells and restricted directories may not support batched stat.
     let script = format!(
         "cd {path} || exit 1; for f in ./* ./.[!.]* ./..?*; do
       [ -e \"$f\" ] || [ -L \"$f\" ] || continue
@@ -88,8 +153,13 @@ pub async fn list_files(target: Target, root: bool, path: String) -> Result<Vec<
       printf '%s\\0%s\\0%s\\0' \"$kind\" \"$props\" \"${{f#./}}\"
     done"
     );
-    let result = adb::shell(&target, root, &script).await?.checked()?;
-    parse_entries(&result)
+    let result = adb::output(
+        adb::shell_command(&target, root, &script)?,
+        Duration::from_secs(120),
+    )
+    .await?
+    .checked()?;
+    parse_entries(&result, false)
 }
 
 #[derive(Debug, Serialize)]
@@ -1002,13 +1072,43 @@ mod tests {
         assert!(split_apk_script(&[paths[0].clone(), paths[0].clone()]).is_err());
     }
 
+    #[tokio::test]
+    #[ignore = "requires an explicitly selected Android device and a readable directory"]
+    async fn reads_device_directory_without_mutation() {
+        let target = Target {
+            serial: std::env::var("ADBTOOL_TEST_DEVICE").unwrap(),
+            transport_id: None,
+            server_port: std::env::var("ADBTOOL_TEST_PORT").unwrap().parse().unwrap(),
+        };
+        let path = std::env::var("ADBTOOL_TEST_DIRECTORY").unwrap();
+        let entries = list_files(target, false, path).await.unwrap();
+        assert!(!entries.is_empty());
+        assert!(entries.iter().any(|entry| entry.modified.is_some()));
+        println!("Read {} entries", entries.len());
+    }
+
+    #[test]
+    fn parses_batches_without_splitting_names_or_mixing_attributes() {
+        let fields = ["fl", "12:3\n45:6", "./猫\n.txt", "./.hidden", "d", "7:8", "./dir", ""];
+        let list = parse_entries(&fields.join("\0"), true).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].kind, "dir");
+        assert_eq!(list[1].kind, "link");
+        assert_eq!(list[1].modified, Some(6));
+        assert_eq!(list[2].name, "猫\n.txt");
+        assert_eq!(list[2].size, Some(12));
+        for bad in ["ff|1:2|./a|./b|", "d|1:2|./..|", "f|1:2|./a/b|", "f|1:2\n2:3|./a|"] {
+            assert!(parse_entries(&bad.replace('|', "\0"), true).is_err());
+        }
+    }
+
     #[test]
     fn handles_unicode_spaces_and_hidden_names() {
         let input = ["file", "20:10", "猫 01\n.txt", "dir", "43:18", ".配置", ""].join("\0");
-        let items = parse_entries(&input).unwrap();
+        let items = parse_entries(&input, false).unwrap();
         assert_eq!(items[0].name, ".配置");
         assert_eq!(items[1].size, Some(20));
-        assert!(parse_entries("file\0truncated").is_err());
+        assert!(parse_entries("file\0truncated", false).is_err());
         assert_eq!(device_path("/sdcard///").unwrap(), "/sdcard");
         assert!(file_path("/sdcard/../outside").is_err());
         assert!(file_path("/").is_err());

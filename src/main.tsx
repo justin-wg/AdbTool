@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ArrowUpRight, CircleCheck, Folder, Info, LayoutGrid, Monitor, Pencil, Plus, Power, RefreshCw, RotateCw, Server, Smartphone, Terminal, Usb, Wifi, X } from "lucide-react";
-import { canDisconnect, deviceSorts, sortDevices, type DeviceSort, deviceHistoryKey, devicesWithHistory, deviceState, message, outputOf, parseProperties, quickAddress, readDeviceHistory, rememberDevices, request, targetKey, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type DeviceList, type FrameSize, type Target } from "./adb";
+import { ArrowUpRight, CircleCheck, Folder, Info, LayoutGrid, Monitor, Pencil, Plus, Power, RefreshCw, RotateCw, Server, Smartphone, Terminal, Trash2, Usb, Wifi, X } from "lucide-react";
+import { ReconnectPlan } from "./reconnect";
+import { canDisconnect, connectWireless, deviceSorts, sortDevices, type DeviceSort, deviceHistoryKey, devicesWithHistory, deviceState, message, outputOf, parseProperties, quickAddress, readDeviceHistory, rememberDevices, request, wirelessAddress, targetKey, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type DeviceList, type FrameSize, type Target } from "./adb";
 import { Apps, AppLauncher, Connect, Details, openMirror, permissionLabel } from "./device-pages";
+import { DeviceSidebar } from "./device-sidebar";
 import { Files, useTransfers } from "./file-page";
 import { GuidePage } from "./guide-page";
 import { Mirror } from "./mirror";
@@ -111,6 +113,21 @@ function useMirrorPopouts(notify: (text: string) => void) {
   return { windows, show, restore };
 }
 
+const hiddenKey = "adbtool-hidden-transports";
+function readHiddenTransports() {
+  try {
+    const keys: unknown = JSON.parse(localStorage.getItem(hiddenKey) ?? "[]");
+    if (Array.isArray(keys)) return new Set<string>(keys.filter(key => typeof key === "string"));
+  } catch { /* Storage may be unavailable. */ }
+  return new Set<string>();
+}
+
+function pendingRemovalFor(pending: Map<string, string>, device: Device) {
+  for (const [serial, address] of pending) {
+    if (device.target.serial === serial || device.target.serial === address || device.endpoint === address) return serial;
+  }
+}
+
 function App() {
   const theme = useTheme();
   const toast = useNotice();
@@ -118,6 +135,13 @@ function App() {
   const [history, setHistory] = useState(() => {
     try { return readDeviceHistory(localStorage.getItem(deviceHistoryKey)); } catch { return []; }
   });
+  const [removing, setRemoving] = useState<Device>();
+  const [hidden, setHidden] = useState(readHiddenTransports);
+  const [connecting, setConnecting] = useState(new Set<string>());
+  const [waiting, setWaiting] = useState(new Map<string, number>());
+  const [plan] = useState(() => new ReconnectPlan());
+  const pendingRemoval = useRef(new Map<string, string>());
+  const latestLive = useRef<Device[]>([]);
   const [appVersion, setAppVersion] = useState("");
   const [adbVersion, setAdbVersion] = useState("");
   const [adbPath, setAdbPath] = useState("");
@@ -149,42 +173,157 @@ function App() {
   const mirrorPopouts = useMirrorPopouts(toast.notify);
   const alive = useRef(true);
   const polling = useRef(false);
-  const reloadDevices = useCallback(async () => {
-    if (polling.current) return;
+  const refreshAgain = useRef(false);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const eventTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const watching = useRef(false);
+  const reloadDevices = useCallback(async function reload() {
+    clearTimeout(eventTimer.current);
+    if (!alive.current) return;
+    if (polling.current) {
+      refreshAgain.current = true;
+      return;
+    }
+    clearTimeout(pollTimer.current);
     polling.current = true;
+    let delay = 2600;
     try {
       const result = await request<DeviceList>("devices");
       if (!alive.current) return;
-      setLiveDevices(result.devices); setHistory((items) => rememberDevices(items, result.devices));
+      latestLive.current = result.devices;
+      setLiveDevices(result.devices);
       setAdbVersion(result.adb_version); setAdbError("");
       setAdbPath(result.adb_path); setAdbFromPath(result.adb_from_path); setAdbPort(result.server_port);
+      if (watching.current && result.tracking) delay = 15000;
     } catch (error) {
-      if (alive.current) { setLiveDevices([]); setAdbError(message(error)); setAdbVersion(""); }
+      // A server error is not a list of disconnected devices.
+      if (alive.current) { setAdbError(message(error)); setAdbVersion(""); }
     } finally {
       polling.current = false;
-      if (alive.current) setDetecting(false);
+      if (alive.current) {
+        setDetecting(false);
+        pollTimer.current = setTimeout(reload, refreshAgain.current ? 100 : delay);
+        refreshAgain.current = false;
+      }
     }
   }, []);
+  const scheduleRefresh = useCallback(() => {
+    clearTimeout(eventTimer.current);
+    eventTimer.current = setTimeout(reloadDevices, 180);
+  }, [reloadDevices]);
   useEffect(() => {
     alive.current = true;
     void getVersion().then((version) => { if (alive.current) setAppVersion(version); }).catch(() => undefined);
+    const subscription = listen("adb-devices-changed", scheduleRefresh);
+    void subscription.then(() => { watching.current = true; }).catch(() => undefined);
+    window.addEventListener("online", scheduleRefresh);
+    window.addEventListener("focus", scheduleRefresh);
     void reloadDevices();
-    const timer = setInterval(() => void reloadDevices(), 2600);
-    return () => { clearInterval(timer); alive.current = false; };
-  }, [reloadDevices]);
+    return () => {
+      alive.current = false;
+      clearTimeout(pollTimer.current);
+      clearTimeout(eventTimer.current);
+      window.removeEventListener("online", scheduleRefresh);
+      window.removeEventListener("focus", scheduleRefresh);
+      void subscription.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, [reloadDevices, scheduleRefresh]);
   useEffect(() => {
     try { localStorage.setItem(deviceHistoryKey, JSON.stringify(history)); } catch { /* Storage may be disabled. */ }
   }, [history]);
 
-  const devices = sortDevices(devicesWithHistory(liveDevices, history), order);
-  const wireless = devices.filter(canDisconnect);
+  useEffect(() => {
+    try {
+      if (hidden.size) localStorage.setItem(hiddenKey, JSON.stringify([...hidden]));
+      else localStorage.removeItem(hiddenKey);
+    } catch { /* Keep the session selection. */ }
+  }, [hidden]);
+
+  useEffect(() => {
+    if (!adbVersion) return;
+    const retained = new Set<string>();
+    const visible = liveDevices.filter(d => {
+      const key = targetKey(d.target);
+      const pending = pendingRemovalFor(pendingRemoval.current, d);
+      if (!pending && !hidden.has(key)) return true;
+      if (pending) pendingRemoval.current.delete(pending);
+      retained.add(key);
+      return false;
+    });
+    if (retained.size !== hidden.size || [...retained].some(key => !hidden.has(key))) setHidden(retained);
+    setHistory(items => rememberDevices(items, visible));
+  }, [liveDevices, hidden, adbVersion]);
+
+  useEffect(() => {
+    if (!adbVersion) return;
+    plan.observe(history, liveDevices, Date.now());
+    const { ready, next } = plan.take(Date.now());
+    setWaiting(plan.waiting());
+    for (const job of ready) {
+      const serial = job.item.serial;
+      setConnecting(current => new Set(current).add(serial));
+      void connectWireless(job.address).then(() => {
+        if (alive.current) scheduleRefresh();
+      }, () => {
+        pendingRemoval.current.delete(serial);
+      }).finally(() => {
+        plan.finish(job, Date.now());
+        if (alive.current) setConnecting(current => {
+          const remaining = new Set(current);
+          remaining.delete(serial);
+          return remaining;
+        });
+      });
+    }
+    // Recheck ADB before a delayed attempt: the OS may already have recovered.
+    if (Number.isFinite(next)) {
+      const timer = setTimeout(reloadDevices, Math.max(0, next - Date.now()));
+      return () => clearTimeout(timer);
+    }
+  }, [adbVersion, liveDevices, history, connecting, plan, reloadDevices, scheduleRefresh]);
+
+  const listed = liveDevices.filter(d => !hidden.has(targetKey(d.target)) && !pendingRemovalFor(pendingRemoval.current, d));
+  const devices = sortDevices(devicesWithHistory(listed, history), order);
+
+  function removeDevice(item: Device) {
+    const serial = item.target.serial;
+    const address = wirelessAddress(serial, item.endpoint);
+    plan.cancel(serial, item.endpoint);
+    if (connecting.has(serial) && address) pendingRemoval.current.set(serial, address);
+    const matches = (id: string) => id === serial || (serial.includes("._adb") && id === address);
+    const keys = latestLive.current.filter(d => matches(d.target.serial)).map(d => targetKey(d.target));
+    setHidden(current => new Set([...current, ...keys]));
+    setHistory(items => items.filter(entry => !matches(entry.serial)));
+    setChosen(current => current && matches(current.serial) ? undefined : current);
+    setRemoving(undefined);
+  }
+
+  function revealConnection(address: string) {
+    plan.connected(address);
+    for (const [serial, endpoint] of pendingRemoval.current) {
+      if (endpoint === address) pendingRemoval.current.delete(serial);
+    }
+    const keys = latestLive.current.filter(d => d.target.serial === address || d.endpoint === address).map(d => targetKey(d.target));
+    setHidden(current => {
+      const next = new Set(current);
+      for (const key of keys) next.delete(key);
+      return next;
+    });
+  }
+
+  const wireless = devices.filter(d => d.state !== "offline" && canDisconnect(d));
   async function disconnect(items: Device[]) {
     if (disconnecting || !items.length) return;
+    for (const d of items) plan.cancel(d.target.serial, d.endpoint);
     setDisconnecting(true);
     setDisconnectGroup([]);
     try {
       const results = await Promise.allSettled(items.map(d => request("disconnect_device", { target: d.target })));
-      const failures = results.flatMap((result, i) => result.status === "rejected" ? [items[i].name + " · " + message(result.reason)] : []);
+      const failures = results.flatMap((result, i) => {
+        if (result.status !== "rejected") return [];
+        plan.connected(items[i].target.serial, items[i].endpoint);
+        return [items[i].name + " · " + message(result.reason)];
+      });
       await reloadDevices();
       toast.notify([`已断开 ${items.length - failures.length} 台 Wi-Fi 设备`, ...failures].join("\n"));
     } finally { setDisconnecting(false); }
@@ -193,7 +332,7 @@ function App() {
     devices.find((item) => item.target.serial === chosen.serial))) ??
     devices.find((item) => item.state === "device") ?? devices[0];
   const selected = device ? targetKey(device.target) : "";
-  useEffect(() => { if (!detecting && !chosen && device) setChosen(device.target); }, [detecting, chosen, device]);
+  useEffect(() => { if (!detecting && !chosen && device?.state === "device") setChosen(device.target); }, [detecting, chosen, device]);
   const savedDevice = history.find((item) => item.serial === device?.target.serial);
   const mirrorPopup = device && mirrorPopouts.windows.get(device.target.serial);
   const ready = device?.state === "device" && !adbError;
@@ -215,7 +354,8 @@ function App() {
     const address = quickAddress(quickHost, quickPort);
     setQuickBusy(true);
     try {
-      await request("connect_device", { address, pairingCode: null });
+      await connectWireless(address);
+      revealConnection(address);
       setChosen({ serial: address, transport_id: null, server_port: 0 });
       toast.notify("设备已连接");
       await reloadDevices();
@@ -223,11 +363,38 @@ function App() {
     finally { setQuickBusy(false); }
   }
 
+  async function reconnect(d: Device) {
+    const serial = d.target.serial;
+    const address = wirelessAddress(serial, d.endpoint);
+    if (!address || connecting.has(serial)) return;
+    plan.cancel(serial, d.endpoint);
+    setConnecting(current => new Set(current).add(serial));
+    try {
+      await connectWireless(address, d.target.server_port || undefined);
+      if (!pendingRemoval.current.has(serial)) revealConnection(address);
+      await reloadDevices();
+    } catch (reason) {
+      if (!pendingRemoval.current.delete(serial)) toast.notify(d.name + " · " + message(reason));
+    } finally {
+      setConnecting(current => {
+        const remaining = new Set(current);
+        remaining.delete(serial);
+        return remaining;
+      });
+    }
+  }
+
+  function stopRetry(d: Device) {
+    plan.cancel(d.target.serial, d.endpoint);
+    setWaiting(plan.waiting());
+  }
+
   async function confirmPower() {
     if (!power || powerBusy) return;
     setPowerBusy(true); setPowerError("");
     try {
       await request("device_power", { target: power.device.target, action: power.action, useSu: power.useSu });
+      if (power.action === "shutdown") plan.cancel(power.device.target.serial, power.device.endpoint);
       toast.notify(`已向 ${power.device.name} 发送${powerLabels[power.action]}请求`);
       setPower(undefined);
       void reloadDevices();
@@ -245,7 +412,12 @@ function App() {
     });
   }
 
-  const help = device?.state === "unauthorized"
+  const retry = device?.state === "offline" && adbVersion && waiting.get(device.target.serial);
+  const help = retry
+    ? `连接已中断，正在等待第 ${retry} 次自动重连，最多尝试 3 次。`
+    : device && connecting.has(device.target.serial)
+    ? "正在尝试连接上次保存的 Wi-Fi 地址…"
+    : device?.state === "unauthorized"
     ? "请在安卓设备上确认这台电脑的 USB 调试授权。"
     : device?.state === "offline" ? "检查 USB 线或网络连接，设备恢复在线后会自动刷新。"
       : device ? `当前设备状态为「${deviceState(device.state)}」。请在安卓设备启动后重新连接。`
@@ -264,7 +436,7 @@ function App() {
       </div>
     </header>
     <div className="workspace">
-      <aside className="devices">
+      <DeviceSidebar>
         <div className="devices-head"><h2>设备</h2><Badge>{online} 台在线</Badge></div>
         <div className="device-sort">
           <select aria-label="设备排序" value={order} onChange={e => {
@@ -278,26 +450,32 @@ function App() {
         <div className="device-list" aria-label="已发现的安卓设备">
           {devices.map((d) => {
             const key = targetKey(d.target);
-            const address = d.connection === "Wi-Fi" ? d.endpoint || (/^(\[[^\]]+\]|[^:]+):\d+$/.test(d.target.serial) ? d.target.serial : "") : "";
+            const address = d.connection === "Wi-Fi" ? d.endpoint || wirelessAddress(d.target.serial) : "";
             const Icon = d.connection === "Wi-Fi" ? Wifi : d.connection === "USB" ? Smartphone : Monitor;
-            const stateClass = d.state === "device" ? "online" : d.state === "offline" ? "offline" : "waiting";
+            const state = d.state === "offline" && connecting.has(d.target.serial) ? "connecting" : d.state;
+            const stateClass = state === "device" ? "online" : state === "offline" ? "offline" : "waiting";
             return <div className="device-row" key={key}>
-              <button type="button" className="device" aria-pressed={selected === key} onClick={() => setChosen(d.target)} title={d.target.serial}>
+              <button type="button" className="device" aria-pressed={selected === key} onClick={() => setChosen(d.target)} title={`${d.name} · ${d.target.serial}`}>
                 <span className="icon-tile"><Icon size={17} /></span>
                 <span className="device-label">
                   <strong>{d.name}</strong>
-                  <small title={d.target.server_port ? `ADB 服务端口 ${d.target.server_port}` : undefined}><span className={`connection-state ${stateClass}`}><i className={`status-dot ${stateClass}`} />{deviceState(d.state)}</span> · {d.connection}{d.target.server_port && d.target.server_port !== 5037 ? ` · ${d.target.server_port}` : ""}</small>
+                  <small title={d.target.server_port ? `ADB 服务端口 ${d.target.server_port}` : undefined}><span className={`connection-state ${stateClass}`}><i className={`status-dot ${stateClass}`} />{deviceState(state)}</span> · {d.connection}{d.target.server_port && d.target.server_port !== 5037 ? ` · ${d.target.server_port}` : ""}</small>
                   {address && <small className="device-address" title={address}>{address}</small>}
                 </span>
               </button>
-              {canDisconnect(d) && <Button variant="ghost" className="disconnect-device" aria-label={`断开 ${d.name} 的 Wi-Fi 连接`}
+              <Button variant="ghost" className="remove-device" icon={Trash2} title="从列表删除"
+                aria-label={`从列表删除 ${d.name}`} onClick={() => setRemoving(d)} />
+              {d.state === "offline" && d.connection === "Wi-Fi" && wirelessAddress(d.target.serial, d.endpoint)
+                ? <Button variant="ghost" className="disconnect-device" aria-label={`重连 ${d.name} 的 Wi-Fi 连接`}
+                  disabled={!adbVersion || disconnecting || state === "connecting"} onClick={() => void reconnect(d)}>重连</Button>
+                : canDisconnect(d) && <Button variant="ghost" className="disconnect-device" aria-label={`断开 ${d.name} 的 Wi-Fi 连接`}
                 disabled={disconnecting} onClick={() => void disconnect([d])}>断开</Button>}
             </div>;
           })}
           {!devices.length && <p>{detecting ? "正在发现设备" : "暂无设备"}</p>}
         </div>
         <div className="device-side-foot"><i className={`status-dot ${adbVersion ? "online" : "waiting"}`} />{detecting ? "正在启动 ADB 服务" : adbVersion ? "ADB 服务就绪" : "ADB 服务未就绪"}</div>
-      </aside>
+      </DeviceSidebar>
       <main className="device-workspace">
         <header className="device-top">
           <span className="icon-tile big">{device?.connection === "Wi-Fi" ? <Wifi size={22} /> : <Smartphone size={22} />}</span>
@@ -339,12 +517,16 @@ function App() {
                   popup={mirrorPopup && { opening: mirrorPopup.opening, restore: () => void mirrorPopouts.restore(mirrorPopup.label) }} />
               </div>}
             </> : <div className="panel no-device"><Empty icon={Usb} title={detecting ? "正在发现安卓设备" : device ? deviceState(device.state) : "连接安卓设备"}>
-              <p>{help}</p><Button icon={Plus} variant="primary" onClick={() => setConnectOpen(true)}>连接设备</Button>
+              <p>{help}</p>
+              {retry && device ? <div className="actions">
+                <Button onClick={() => stopRetry(device)}>停止重连</Button>
+                <Button icon={RefreshCw} variant="primary" onClick={() => void reconnect(device)}>立即重连</Button>
+              </div> : <Button icon={Plus} variant="primary" onClick={() => setConnectOpen(true)}>连接设备</Button>}
             </Empty></div>}
         </div>
       </main>
     </div>
-    <footer className="app-foot"><span><i className={`status-dot ${online ? "online" : ""}`} />{online} 台在线{unauthorized > 0 && ` · ${unauthorized} 台待授权`}</span><UpdatePanel version={appVersion} /><span title={adbPath || undefined}>{adbVersion && <CircleCheck size={13} />}{adbFromPath == null ? "ADB" : adbFromPath ? "系统 ADB" : "内置 ADB"}{adbVersion ? ` ${adbVersion} · 端口 ${device?.target.server_port ?? adbPort}` : ""}</span></footer>
+    <footer className="app-foot"><span><i className={`status-dot ${online ? "online" : ""}`} />{online} 台在线{unauthorized > 0 && ` · ${unauthorized} 台待授权`}</span><UpdatePanel version={appVersion} /><span title={adbPath || undefined}>{adbVersion && <CircleCheck size={13} />}{adbFromPath == null ? "ADB" : adbFromPath ? "系统 ADB" : "内置 ADB"}{adbVersion ? ` ${adbVersion} · 端口 ${device?.target.server_port || adbPort}` : ""}</span></footer>
     {!!disconnectGroup.length && <Modal title="断开全部 Wi-Fi 设备？" close={() => setDisconnectGroup([])}>
       <div className="dialog-body">
         <p>将断开这 {disconnectGroup.length} 台 Wi-Fi 设备，正在进行的投屏和传输也会中断。</p>
@@ -354,7 +536,21 @@ function App() {
         </footer>
       </div>
     </Modal>}
-    {connectOpen && <Connect devices={liveDevices} notify={toast.notify} refresh={() => void reloadDevices()} close={() => setConnectOpen(false)} />}
+    {removing && <Modal title="从设备列表删除？" description={removing.target.serial} close={() => setRemoving(undefined)}>
+      <div className="dialog-body">
+        <p>将删除「{removing.name}」的本地记录和备注{removing.connection === "Wi-Fi" && "，下次启动时不再尝试连接"}。设备上的数据不受影响。</p>
+        {(removing.target.server_port > 0 || connecting.has(removing.target.serial)) &&
+          <p className="muted">当前连接不会断开。重新插拔 USB 或手动连接后，设备会再次显示。</p>}
+        <footer className="dialog-actions">
+          <Button autoFocus onClick={() => setRemoving(undefined)}>取消</Button>
+          <Button variant="danger" onClick={() => removeDevice(removing)}>确认删除</Button>
+        </footer>
+      </div>
+    </Modal>}
+    {connectOpen && <Connect devices={listed} notify={toast.notify} refresh={address => {
+      if (address) revealConnection(address);
+      void reloadDevices();
+    }} close={() => setConnectOpen(false)} />}
     {editing && <Modal title="设备名称备注" description={editing.serial} close={() => setEditing(undefined)}>
       <form className="dialog-body" onSubmit={(event) => {
         event.preventDefault();

@@ -1,6 +1,6 @@
 {
   "name": "adbtool",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
@@ -13,6 +13,7 @@
     "prepare:adb": "node scripts/fetch-adb.mjs"
   },
   "dependencies": {
+    "@tanstack/react-virtual": "^3.14.34",
     "@tauri-apps/api": "^2.11.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "@yume-chan/adb": "^2.4.0",

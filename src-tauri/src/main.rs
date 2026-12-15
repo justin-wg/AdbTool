@@ -9,6 +9,7 @@ mod files;
 mod recording;
 mod services;
 mod updates;
+mod window_size;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -192,10 +193,12 @@ fn main() {
                     .windows
                     .iter()
                     .find(|w| w.label == "main")?;
-                WebviewWindowBuilder::from_config(&app, config)
+                let window = WebviewWindowBuilder::from_config(&app, config)
                     .ok()?
                     .build()
-                    .ok()
+                    .ok()?;
+                window_size::restore(&window);
+                Some(window)
             });
             if let Some(main) = main {
                 let _ = main.unminimize();
@@ -206,7 +209,14 @@ fn main() {
     }));
     builder
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| Ok(adb_service::setup(app)?))
+        .manage(window_size::MainWindowSize::default())
+        .manage(adb_service::DeviceTrackers::default())
+        .setup(|app| {
+            if let Some(main) = app.get_webview_window("main") {
+                window_size::restore(&main);
+            }
+            Ok(adb_service::setup(app)?)
+        })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) && webview.label() == "main" {
                 let _ = reveal_startup_window(webview.window());
@@ -217,7 +227,15 @@ fn main() {
         .manage(apk::ApkInstallState::default())
         .manage(updates::Updates::default())
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                window
+                    .state::<window_size::MainWindowSize>()
+                    .handle(window, event);
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                if window.label() == "main" {
+                    window.state::<adb_service::DeviceTrackers>().stop();
+                }
                 window
                     .state::<recording::Recordings>()
                     .close_window(window.label());
@@ -240,6 +258,7 @@ fn main() {
             adb::check_root,
             adb::installed_apps,
             adb::installed_app_metadata,
+            adb::installed_app_icons,
             adb::app_storage,
             adb::app_has_split_apks,
             adb::scan_app_storage,
@@ -290,6 +309,7 @@ fn main() {
         .expect("failed to start AdbTool")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<window_size::MainWindowSize>().save(app);
                 app.state::<recording::Recordings>().finish_all();
             }
         });

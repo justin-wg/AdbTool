@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useAppIcons } from "./app-icons";
+import { Spacer, useVirtualRows } from "./virtual-rows";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowUpRight, BatteryCharging, Cpu, Download, HardDrive, Info, LayoutGrid, MoreHorizontal, PackagePlus, Play, RefreshCw, Search, ShieldCheck, Smartphone, Terminal, Wifi } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { appLabel, bytes, formatAddress, message, outputOf, parseFields, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, request, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type FrameSize } from "./adb";
+import { appLabel, bytes, connectWireless, formatAddress, message, outputOf, parseFields, parseInternalStorage, parseMemoryCapacity, parseNetworkInterfaces, parseProperties, quickAddress, request, type AndroidApp, type AppMetadata, type Device, type DeviceInfo, type FrameSize } from "./adb";
 import { Badge, Button, Empty, ErrorLine, Heading, Modal, Pager, Sections, usePages } from "./ui";
 import { AppOperations } from "./app-operations";
 import { ApkInstallPreview, type ApkPreview } from "./apk-preview";
@@ -147,13 +149,17 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
   const [operations, setOperations] = useState<{ app: AndroidApp; name: string }>();
   const search = query.trim().toLowerCase();
   const listComplete = !pending && !error;
-  const visible = apps.filter((app) => filter === "all" || (filter === "launchable" ? app.component : !app.system))
-    .map((app) => {
-      const details = metadata?.[app.package];
-      return { app, name: appLabel(app.package, details?.label), details };
-    })
-    .filter(({ app, name }) => name.toLowerCase().includes(search) || app.package.toLowerCase().includes(search));
-  const pages = usePages(visible.length, JSON.stringify([filter, search]));
+  const indexed = useMemo(() => apps.map(app => {
+    const details = metadata?.[app.package];
+    const name = appLabel(app.package, details?.label);
+    return { app, name, details, keywords: (name + "\n" + app.package).toLowerCase() };
+  }), [apps, metadata]);
+  const visible = useMemo(() => indexed.filter(({ app, keywords }) =>
+    (filter === "all" || (filter === "launchable" ? app.component : !app.system)) && keywords.includes(search)), [indexed, filter, search]);
+  const range = useVirtualRows(visible.length, 62);
+  const shown = visible.slice(range.start, range.end);
+  const icons = useAppIcons(device.target, apps, metadata, shown.map(row => row.app));
+  useLayoutEffect(() => { range.surface.current?.scrollTo(0, 0); }, [filter, search]);
   const start = async (app: AndroidApp, independent: boolean) => {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -277,16 +283,19 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
     <div className="filters">
       <label className="search-box"><Search size={16} /><input aria-label="搜索应用" placeholder="查找应用或包名" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
       <select aria-label="应用范围" value={filter} onChange={(e) => setFilter(e.target.value)}><option value="launchable">可启动应用</option><option value="user">第三方应用</option><option value="all">全部应用</option></select>
-      <Pager model={pages} label="应用列表" />
+      {(visible.length > 0 || listComplete) && <small className="muted">{visible.length} / {apps.length} 个应用</small>}
     </div>
     {error && <ErrorLine>{visible.length ? "应用列表刷新失败，以下是上次读取的结果。" : "应用列表读取失败。"} <code>{error}</code></ErrorLine>}
     {!error && metadataError && <div className="error-line"><Info size={16} aria-hidden="true" />
       <details className="app-metadata-error"><summary>应用信息读取失败 · 查看原因</summary><pre>{metadataError}</pre></details>
     </div>}
-    <section className="panel table-panel">
-      <table><thead><tr><th scope="col">应用 / 包名</th><th scope="col">版本</th><th scope="col">类别</th><th scope="col" className="row-actions">操作</th></tr></thead>
-        <tbody ref={pages.listRef}>{visible.slice(pages.start, pages.end).map(({ app, name, details }) => <tr key={app.package}>
-          <td><div className="label-cell"><AppIcon png={details?.png ?? undefined} /><div><strong>{name}</strong>{name !== app.package && <code>{app.package}</code>}</div></div></td>
+    {icons.error && <ErrorLine>应用图标读取失败 · {icons.error}</ErrorLine>}
+    <section ref={range.surface} className="panel table-panel app-surface" tabIndex={0} aria-label="应用列表">
+      <table aria-rowcount={visible.length + 1}><thead><tr><th scope="col">应用 / 包名</th><th scope="col">版本</th><th scope="col">类别</th><th scope="col" className="row-actions">操作</th></tr></thead>
+        <tbody><Spacer height={range.before} span={4} />
+        {shown.map(({ app, name, details }, i) => <tr key={app.package} data-index={range.start + i}
+          aria-rowindex={range.start + i + 2} ref={range.rows.measureElement}>
+          <td><div className="label-cell"><AppIcon png={icons.icon(app)} /><div title={name + " · " + app.package}><strong>{name}</strong>{name !== app.package && <code>{app.package}</code>}</div></div></td>
           <td className="app-version">{details?.version_name ?? (details?.version_code ? `代码 ${details.version_code}` : "—")}</td>
           <td><div className="actions"><Badge>{app.system ? "系统" : "第三方"}</Badge>{!app.enabled && <Badge tone="warning">已停用</Badge>}</div></td>
           <td className="row-actions"><div className="actions">{app.component ? <>
@@ -295,12 +304,11 @@ export function Apps({ device, apps, metadata, metadataError, pending, error, us
           </> : <span className="muted">设备未提供启动入口</span>}
             <Button icon={MoreHorizontal} aria-label={`${name}更多操作`} title="更多操作" onClick={() => setOperations({ app, name })} disabled={Boolean(working)} />
           </div></td>
-        </tr>)}</tbody>
+        </tr>)}<Spacer height={range.after} span={4} /></tbody>
       </table>
       {!visible.length && pending && <Empty icon={LayoutGrid} title="正在读取应用" />}
       {!visible.length && listComplete && <Empty icon={LayoutGrid} title="没有匹配的应用" />}
     </section>
-    {(visible.length > 0 || listComplete) && <small className="muted">{visible.length} / {apps.length} 个应用</small>}
     {preview && <ApkInstallPreview apk={preview} device={device.name} installing={working === "install"}
       error={installError} close={closePreview} install={() => void install()} />}
     {operations && <AppOperations {...operations} metadata={metadata?.[operations.app.package]} device={device} useSu={useSu} close={() => setOperations(undefined)}
@@ -320,12 +328,13 @@ export function AppLauncher({ device, apps, metadata, error, retry, close, start
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => { searchInput.current?.focus(); }, []);
   const search = query.trim().toLowerCase();
-  const choices = (apps ?? []).filter(app => app.enabled && app.component)
+  const choices = useMemo(() => (apps ?? []).filter(app => app.enabled && app.component)
     .map(app => ({ app, name: appLabel(app.package, metadata?.[app.package]?.label) }))
     .filter(({ name, app }) => name.toLowerCase().includes(search) || app.package.toLowerCase().includes(search))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.name.localeCompare(b.name)), [apps, metadata, search]);
   const pages = usePages(choices.length, search);
   const visible = choices.slice(pages.start, pages.end);
+  const icons = useAppIcons(device.target, apps, metadata, visible.map(row => row.app));
   async function launch(app: AndroidApp) {
     if (busy.current) return;
     busy.current = true; setOpening(app.package); setFailure("");
@@ -350,7 +359,7 @@ export function AppLauncher({ device, apps, metadata, error, retry, close, start
       {!error && !visible.length && <Empty title={!apps ? "正在读取应用" : "没有匹配的可启动应用"} />}
       <div ref={pages.listRef} className="launcher-list">{visible.map(({ app, name }) =>
         <button key={app.package} type="button" className="launcher-option" disabled={!!opening} onClick={() => void launch(app)}>
-          <AppIcon png={metadata?.[app.package]?.png ?? undefined} /><span><strong>{opening === app.package ? "正在打开…" : name}</strong><code>{app.package}</code></span>
+          <AppIcon png={icons.icon(app)} /><span><strong>{opening === app.package ? "正在打开…" : name}</strong><code>{app.package}</code></span>
         </button>)}</div>
     </div>
   </Modal>;
@@ -366,7 +375,7 @@ export async function openMirror(device: Pick<Device, "target" | "name">, app?: 
 
 interface LanService { name: string; address: string; kind: "pair" | "wireless" | "legacy"; server_port: number }
 
-export function Connect({ devices, notify, refresh, close }: { devices: Device[]; notify: (text: string) => void; refresh: () => void; close: () => void }) {
+export function Connect({ devices, notify, refresh, close }: { devices: Device[]; notify: (text: string) => void; refresh: (address?: string) => void; close: () => void }) {
   const [mode, setMode] = useState<"discover" | "pair" | "connect" | "usb">("discover");
   const [host, setHost] = useState("");
   const [port, setPort] = useState("");
@@ -399,14 +408,15 @@ export function Connect({ devices, notify, refresh, close }: { devices: Device[]
     if (busy) return;
     setBusy(true); setFeedback(undefined);
     try {
-      const result = await request<string>("connect_device", { address, pairingCode, serverPort });
+      const result = pairingCode === null ? await connectWireless(address, serverPort)
+        : await request<string>("connect_device", { address, pairingCode, serverPort });
       if (mode === "connect") {
         close();
       } else {
         setFeedback({ ok: true, text: result });
         notify(pairingCode === null ? "设备已连接" : "无线配对成功");
       }
-      refresh();
+      refresh(pairingCode === null ? address : undefined);
     } catch (error) { setFeedback({ ok: false, text: message(error) }); } finally { setBusy(false); }
   }
 

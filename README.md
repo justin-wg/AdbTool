@@ -34,11 +34,13 @@ The device overview puts battery level, free storage, memory, and network addres
 
 ## Features
 
-- **Multiple devices over USB or Wi-Fi.** Discover wireless debugging devices on the local network, pair with a code, or connect directly by IP and port. Keep connection history and set a name for each device.
+- **Multiple devices over USB or Wi-Fi.** Discover devices on the local network, pair with a code, or connect by IP and port. Rename or remove saved devices and sort the list by status, name, or connection type.
+- **Wi-Fi reconnection.** AdbTool tries each saved offline address once at startup. If a connected device drops out, it retries up to three times. Reconnect immediately or stop retries from the device page. Manually disconnected devices stay disconnected until you reconnect them or restart AdbTool.
 - **Device overview.** See Android and hardware details, battery and display information, network addresses, and total and available storage and memory. Export device information as JSON. Queries use available ADB permissions, with optional `su` on devices that grant it.
 - **App management.** See installed app names, icons, package IDs, versions, and storage usage when available. Launch apps, export APKs, clear app data, or uninstall with the option to retain data. Enable or disable eligible system apps.
 - **APK installation.** Drop an APK anywhere inside the dashed area or choose a file. New packages install immediately. For an existing package, review the installed and incoming version names and codes, inspect the manifest, and confirm before replacing it.
-- **Files and storage analysis.** Browse device files in list, detail, or icon views. Upload, download, rename, delete, and create folders from context menus. See which apps and directories use the most storage.
+- **Files and storage analysis.** Drop files to upload, double-click to preview, and edit supported text files. Select multiple items to rename, download, or delete them together. See which apps and directories use the most storage.
+- **Large lists and layout.** Scroll through apps and files without paging. Drag the edge of the device sidebar to resize it or double-click to reset it. The app remembers your sidebar width and main window size.
 - **Live mirroring and control.** Record the mirror to a local MP4 (video only), use your mouse and keyboard, take screenshots, and send Android navigation, power, and volume controls. Adjust resolution, bitrate, and frame rate for your connection. Pop the mirror out into a window sized to the screen's aspect ratio, with controls that appear at the edges. Open eligible apps in separate virtual-display windows. Reboot or shut down from the device toolbar where supported.
 - **ADB command reference.** Browse command syntax, parameter explanations, and copyable examples. Availability checks reflect the connected device's Android version, tools, and permissions.
 - **Android services.** Browse declared services and see which are running in the foreground or background. Start or stop individual services where Android permits it.
