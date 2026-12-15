@@ -391,6 +391,11 @@ tr[data-selected="true"] { background: var(--selected); }
 .update-path { overflow-wrap: anywhere; user-select: text; }
 .update-body progress { display: block; width: 100%; margin-top: 6px; accent-color: var(--accent); }
 .update-body .dialog-actions { flex-wrap: wrap; }
+.developer-info { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); }
+.developer-info span { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.developer-info strong { color: var(--ink); user-select: text; }
+.developer-info a { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; color: var(--accent); text-decoration: none; }
+.developer-info a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .section-switch, .source-select { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .section-switch .button[aria-pressed="true"] { background: var(--selected); color: var(--accent); border-color: var(--accent); }

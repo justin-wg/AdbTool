@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import { Download, FolderOpen, RefreshCw, X } from "lucide-react";
+import { Download, ExternalLink, FolderOpen, Github, RefreshCw, X } from "lucide-react";
 import { message, request } from "./adb";
 import { Button, ErrorLine, Modal } from "./ui";
 
-const releasePage = "https://github.com/justin-wg/AdbTool/releases/latest";
+const developer = "https://github.com/justin-wg";
+const project = developer + "/AdbTool";
+const releasePage = project + "/releases/latest";
 type Asset = { name: string; size: number };
 type Offer = { tag: string; assets: Asset[] };
 type Status = "checking" | "current" | "available" | "downloading" | "installing" | "saved" | "error";
@@ -88,15 +90,27 @@ export function UpdatePanel({ version }: { version: string }) {
     : status === "error" ? "更新失败" : status === "downloading" ? `下载中 ${percent}%`
     : status === "installing" ? "正在安装更新" : status === "saved" ? "更新包已下载" : "检查更新";
   return <>
-    <button type="button" className="update-entry" onClick={() => { setOpen(true); if (status === "current" || status === "available") void check(); }}>
+    <button type="button" className="update-entry" title="关于与更新 · 开发者信息" aria-haspopup="dialog" onClick={() => { setOpen(true); if (status === "current" || status === "available") void check(); }}>
       ADB 工具集 {version && `v${version}`} · {caption}
     </button>
     {!open && status === "error" && !dismissed && <div className="update-notice" role="status">
       <Button icon={X} className="update-dismiss" aria-label="收起更新提示" onClick={() => setDismissed(true)} />
       <strong>更新失败</strong>{fallback()}
     </div>}
-    {open && <Modal title="软件更新" description={`当前版本 v${version || "…"} · GitHub Releases`} close={() => { setOpen(false); setDismissed(true); }}>
+    {open && <Modal title="关于与更新" description={`ADB 工具集 v${version || "…"} · GPL-3.0-only`} close={() => { setOpen(false); setDismissed(true); }}>
       <div className="dialog-body update-body">
+        <div className="developer-info">
+          <span>开发者 <strong>JustinWang</strong>
+            <a href={developer} aria-label="打开开发者 justin-wg 的 GitHub 主页" onClick={event => {
+              event.preventDefault();
+              void request("open_project_page", { page: "developer" }).catch(e => setError(message(e)));
+            }}>@justin-wg <ExternalLink size={12} /></a>
+          </span>
+          <a href={project} onClick={event => {
+            event.preventDefault();
+            void request("open_project_page", { page: "repository" }).catch(e => setError(message(e)));
+          }}><Github size={15} /> 项目主页 <ExternalLink size={12} /></a>
+        </div>
         <div role="status">
           {status === "checking" && "正在检查最新版本…"}
           {status === "current" && "当前已是最新版本。"}

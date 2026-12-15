@@ -300,6 +300,7 @@ fn main() {
             updates::check_update,
             updates::download_update,
             updates::open_release_page,
+            updates::open_project_page,
             updates::open_downloads,
             reveal_startup_window,
             open_mirror,

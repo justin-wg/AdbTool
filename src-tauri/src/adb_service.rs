@@ -29,8 +29,14 @@ static SERVICES: RwLock<Vec<u16>> = RwLock::new(Vec::new());
 static DISCOVERY: Mutex<Option<u16>> = Mutex::const_new(None);
 #[cfg(target_os = "macos")]
 static UPGRADE_CHECKED: OnceLock<()> = OnceLock::new();
+#[cfg(windows)]
+static NETWORK_HINT: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn setup(app: &App) -> tauri::Result<()> {
+    #[cfg(windows)]
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        let _ = NETWORK_HINT.set(dir.join("network-adb.port"));
+    }
     if let Some(path) = env::var_os("PATH").as_deref().and_then(adb_in_path) {
         let _ = EXECUTABLE.set((path, true));
         return Ok(());
@@ -422,7 +428,32 @@ async fn start_server(network_only: bool) -> Result<(u16, String), String> {
     let devices = request(port, "host:devices-l")
         .await
         .ok_or("ADB 已启动，但读取设备列表失败")?;
+    #[cfg(windows)]
+    if network_only {
+        if let Some(path) = NETWORK_HINT.get() {
+            if let Some(parent) = path.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let _ = tokio::fs::write(path, port.to_string()).await;
+        }
+    }
     Ok((port, devices))
+}
+
+#[cfg(windows)]
+async fn network_server() -> Option<u16> {
+    // The daemon can survive an app update. A saved port is only a hint:
+    // never treat a regular ADB server that reused the port as our helper.
+    let hint = tokio::fs::read_to_string(NETWORK_HINT.get()?).await.ok()?;
+    let port = hint.trim().parse::<u16>().ok()?;
+    if port == 0 || port == DEFAULT_PORT || !compatible(port).await {
+        return None;
+    }
+    let mut command = crate::adb::client_command();
+    command.args(["-H", "127.0.0.1", "-P", &port.to_string(), "server-status"]);
+    let status = crate::adb::output(command, Duration::from_secs(2)).await.ok()?.checked().ok()?;
+    let disabled = |line| status.lines().any(|s| s.trim() == line);
+    (disabled("usb_backend: USB_DISABLED") && disabled("mdns_enabled: false")).then_some(port)
 }
 
 #[cfg(target_os = "macos")]
@@ -449,7 +480,7 @@ async fn network_server() -> Option<u16> {
     None
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub async fn recovery_port(failed_port: u16) -> Result<Option<u16>, String> {
     // Serialize with discovery and other reconnects so a burst starts at most one daemon.
     let mut cached = DISCOVERY.lock().await;
@@ -574,7 +605,7 @@ pub async fn discover() -> Result<Vec<(u16, String)>, String> {
     #[cfg(not(target_os = "macos"))]
     let replaced = false;
     *cached = cached.filter(|port| servers.iter().any(|(p, _)| p == port));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if cached.is_none() && servers.iter().any(|(port, _)| *port != DEFAULT_PORT) {
         *cached = network_server().await;
     }

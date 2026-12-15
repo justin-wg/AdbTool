@@ -293,6 +293,16 @@ async fn save_asset(
 }
 
 #[tauri::command]
+pub fn open_project_page(page: &str) -> Result<(), String> {
+    let url = match page {
+        "developer" => "https://github.com/justin-wg",
+        "repository" => REPO,
+        _ => return Err("未知的项目链接".into()),
+    };
+    open::that_detached(url).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn open_release_page() -> Result<(), String> {
     open::that_detached(RELEASE_PAGE).map_err(|e| e.to_string())
 }

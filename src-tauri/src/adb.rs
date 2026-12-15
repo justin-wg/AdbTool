@@ -373,18 +373,24 @@ fn parse_mdns_services(text: &str, server_port: u16) -> impl Iterator<Item = Lan
     })
 }
 
-#[cfg(target_os = "macos")]
-fn bonjour_services() -> Result<String, String> {
+#[cfg(any(target_os = "macos", windows))]
+fn native_services() -> Result<String, String> {
     extern "C" {
-        fn adbtool_bonjour(out: *mut u8, capacity: usize) -> i32;
+        #[cfg_attr(windows, link_name = "adbtool_windows_mdns")]
+        #[cfg_attr(target_os = "macos", link_name = "adbtool_bonjour")]
+        fn browse(out: *mut u8, capacity: usize) -> i32;
     }
     let mut buffer = vec![0u8; 128 * 1024];
-    // SAFETY: the synchronous DNS-SD helper writes at most capacity bytes,
-    // and releases all operations before returning to this blocking worker.
-    let length = unsafe { adbtool_bonjour(buffer.as_mut_ptr(), buffer.len()) };
+    // SAFETY: both helpers bound writes by capacity and detach the buffer
+    // from all callbacks before returning to this blocking worker.
+    let length = unsafe { browse(buffer.as_mut_ptr(), buffer.len()) };
     match length {
+        #[cfg(target_os = "macos")]
         -65570 | -65571 => Err("请在「系统设置 → 隐私与安全性 → 本地网络」中允许 ADB 工具集访问局域网。".into()),
+        #[cfg(target_os = "macos")]
         n if n < 0 => Err(format!("Bonjour 局域网发现失败（{n}），可使用 IP 直连。")),
+        #[cfg(windows)]
+        n if n < 0 => Err(format!("Windows 局域网发现失败（{}），可使用 IP 直连。", std::io::Error::from_raw_os_error(-n))),
         n => Ok(String::from_utf8_lossy(&buffer[..n as usize]).into_owned()),
     }
 }
@@ -406,16 +412,16 @@ fn merge_lan_services(lists: Vec<(u16, String)>) -> Vec<LanService> {
 
 #[tauri::command]
 pub async fn list_lan_devices() -> Result<Vec<LanService>, String> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     return adb_service::mdns_services().await.map(merge_lan_services);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         // ADB may omit legacy _adb._tcp even when it reports TLS services.
-        // Only the discovery dialog requests this extra Bonjour snapshot.
+        // Only the discovery dialog requests this extra DNS-SD snapshot.
         let (adb, native) = tokio::join!(
             adb_service::mdns_services(),
-            tokio::task::spawn_blocking(bonjour_services)
+            tokio::task::spawn_blocking(native_services)
         );
         let native = native.map_err(|e| e.to_string()).and_then(|result| result);
         let mut lists = match adb {
@@ -523,23 +529,32 @@ pub async fn connect_device(
         Ok("配对成功。设备会通过 mDNS 自动连接，也可使用无线调试页的连接地址进行 IP 直连。".into())
     } else {
         let result = connect_at(port, &address).await;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Err(error) = &result {
             if let Some(endpoint) = route_failure(error, &address) {
-                // Only retry when the app can reach the exact port that ADB couldn't.
-                // Don't restart the shared server or replay a pairing code.
-                let probe = tokio::net::TcpStream::connect(endpoint);
-                if !matches!(timeout(Duration::from_secs(2), probe).await, Ok(Ok(_))) {
-                    return Err(format!("{error}\n请检查设备地址、网络连接和 macOS「系统设置 → 隐私与安全性 → 本地网络」权限。"));
-                }
-                match adb_service::recovery_port(port).await {
-                    Ok(Some(retry)) => return connect_at(retry, &address).await,
-                    Ok(None) => {}
-                    Err(reason) => return Err(format!("{error}\n无法启动独立 ADB 服务：{reason}")),
-                }
+                return recover_connection(port, endpoint, error).await;
             }
         }
         result
+    }
+}
+
+// Retry only a verified, reachable endpoint. Never replay pairing codes,
+// restart the shared server, or recurse on a failed second attempt.
+#[cfg(any(target_os = "macos", windows))]
+async fn recover_connection(port: u16, endpoint: SocketAddr, error: &str) -> Result<String, String> {
+    let probe = tokio::net::TcpStream::connect(endpoint);
+    if !matches!(timeout(Duration::from_secs(2), probe).await, Ok(Ok(_))) {
+        #[cfg(target_os = "macos")]
+        let hint = "请检查设备地址、网络连接和 macOS「系统设置 → 隐私与安全性 → 本地网络」权限。";
+        #[cfg(windows)]
+        let hint = "请核对设备上的无线调试地址和端口，并检查 Windows 网络连接、VPN 路由和防火墙设置。";
+        return Err(format!("{error}\n{hint}"));
+    }
+    match adb_service::recovery_port(port).await {
+        Ok(Some(retry)) => connect_at(retry, &endpoint.to_string()).await,
+        Ok(None) => Err(error.to_owned()),
+        Err(reason) => Err(format!("{error}\n无法启动独立 ADB 服务：{reason}")),
     }
 }
 
@@ -558,9 +573,14 @@ async fn connect_at(port: u16, address: &str) -> Result<String, String> {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn route_failure(error: &str, address: &str) -> Option<SocketAddr> {
-    if !error.contains("No route to host") {
+    // Windows localizes the message but ADB includes the numeric error code.
+    // Match the diagnostic only, never a device port such as :10065.
+    let message = error.to_ascii_lowercase();
+    if !["no route to host", "network is unreachable", "unreachable network",
+         "unreachable host", "(10051)", "(10065)", "(1231)", "(1232)"]
+        .iter().any(|reason| message.contains(reason)) {
         return None;
     }
     let endpoint = address.parse::<SocketAddr>().ok()?;
@@ -1511,12 +1531,51 @@ mod tests {
         let error = "failed to connect to '192.0.2.8:5555': No route to host";
         let address = "192.0.2.8:5555";
         assert_eq!(route_failure(error, address), Some(address.parse().unwrap()));
-        for other in ["Connection refused", "failed to authenticate", "Operation timed out"] {
+        for reason in ["无法访问主机。 (10065)", "Network is unreachable (10051)",
+                       "网络位置无法访问。 (1231)", "Host unreachable (1232)"] {
+            assert_eq!(route_failure(reason, address), Some(address.parse().unwrap()));
+        }
+        for other in ["Connection refused (10061)", "failed to authenticate",
+                      "Operation timed out (10060)", "192.0.2.8:10065 refused"] {
             assert_eq!(route_failure(other, address), None);
         }
         for other in ["host:5555", "0.0.0.0:5555", "127.0.0.1:5037", "[ff02::1]:5555", "192.0.2.8:0"] {
             assert_eq!(route_failure(error, other), None);
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires an authorized, advertising test device and a running shared ADB server"]
+    async fn windows_native_discovery_and_recovery() {
+        let address = std::env::var("ADBTOOL_TEST_ADDRESS").unwrap();
+        let port = adb_service::DEFAULT_PORT;
+        assert!(adb_service::compatible(port).await);
+        let native = native_services().unwrap();
+        let found = merge_lan_services(vec![(port, String::new()), (port, native)]);
+        assert_eq!(found.iter().filter(|s| s.address == address).count(), 1);
+        println!("Windows DNS-SD alone: {} distinct entries", found.len());
+        let initial = adb_service::request(port, "host:devices-l").await.unwrap();
+        assert!(!initial.contains(&address), "choose a disconnected test device");
+        let error = "failed to connect: 无法访问目标主机。 (10065)";
+        let endpoint = route_failure(error, &address).unwrap();
+        // A fresh test process has no user-level helper hint. Create only
+        // a dedicated network daemon and stop that daemon at the end.
+        let (a, b) = tokio::join!(adb_service::recovery_port(port), adb_service::recovery_port(port));
+        let helper = a.unwrap().unwrap();
+        assert_ne!(helper, port);
+        assert_eq!(b.unwrap(), Some(helper));
+        assert!(adb_service::request(helper, "host:devices-l").await.unwrap().trim().is_empty());
+        let result = recover_connection(port, endpoint, error).await;
+        let mut process = command_at_port(helper);
+        process.args(["-s", &address, "get-state"]);
+        let state = output(process, SHORT).await.and_then(Output::checked);
+        let mut stop = command_at_port(helper);
+        stop.arg("kill-server");
+        output(stop, SHORT).await.unwrap().checked().unwrap();
+        result.unwrap();
+        assert_eq!(state.unwrap().trim(), "device");
+        assert_eq!(adb_service::request(port, "host:devices-l").await.unwrap(), initial);
     }
 
     #[cfg(target_os = "macos")]
