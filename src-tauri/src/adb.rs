@@ -373,11 +373,26 @@ fn parse_mdns_services(text: &str, server_port: u16) -> impl Iterator<Item = Lan
     })
 }
 
-#[tauri::command]
-pub async fn list_lan_devices() -> Result<Vec<LanService>, String> {
+#[cfg(target_os = "macos")]
+fn bonjour_services() -> Result<String, String> {
+    extern "C" {
+        fn adbtool_bonjour(out: *mut u8, capacity: usize) -> i32;
+    }
+    let mut buffer = vec![0u8; 128 * 1024];
+    // SAFETY: the synchronous DNS-SD helper writes at most capacity bytes,
+    // and releases all operations before returning to this blocking worker.
+    let length = unsafe { adbtool_bonjour(buffer.as_mut_ptr(), buffer.len()) };
+    match length {
+        -65570 | -65571 => Err("请在「系统设置 → 隐私与安全性 → 本地网络」中允许 ADB 工具集访问局域网。".into()),
+        n if n < 0 => Err(format!("Bonjour 局域网发现失败（{n}），可使用 IP 直连。")),
+        n => Ok(String::from_utf8_lossy(&buffer[..n as usize]).into_owned()),
+    }
+}
+
+fn merge_lan_services(lists: Vec<(u16, String)>) -> Vec<LanService> {
     let mut seen = HashSet::new();
     let mut services = Vec::new();
-    for (port, text) in adb_service::mdns_services().await? {
+    for (port, text) in lists {
         services.extend(
             parse_mdns_services(&text, port)
                 .filter(|service| seen.insert((service.kind, service.address.clone()))),
@@ -386,7 +401,53 @@ pub async fn list_lan_devices() -> Result<Vec<LanService>, String> {
     services.sort_by(|a, b| {
         (a.kind != "pair", &a.name, &a.address).cmp(&(b.kind != "pair", &b.name, &b.address))
     });
-    Ok(services)
+    services
+}
+
+#[tauri::command]
+pub async fn list_lan_devices() -> Result<Vec<LanService>, String> {
+    #[cfg(not(target_os = "macos"))]
+    return adb_service::mdns_services().await.map(merge_lan_services);
+
+    #[cfg(target_os = "macos")]
+    {
+        // ADB may omit legacy _adb._tcp even when it reports TLS services.
+        // Only the discovery dialog requests this extra Bonjour snapshot.
+        let (adb, native) = tokio::join!(
+            adb_service::mdns_services(),
+            tokio::task::spawn_blocking(bonjour_services)
+        );
+        let native = native.map_err(|e| e.to_string()).and_then(|result| result);
+        let mut lists = match adb {
+            Ok(lists) => lists,
+            Err(error) => {
+                // A server without mDNS support can still connect by IP.
+                let port = adb_service::preferred_port();
+                if !adb_service::port_is_discovered(port) || !adb_service::compatible(port).await {
+                    return Err(error);
+                }
+                let services = merge_lan_services(vec![(port, native?)]);
+                if services.is_empty() {
+                    return Err(error);
+                }
+                return Ok(services);
+            }
+        };
+        match native {
+            Ok(text) => {
+                // Keep the originating ADB server for records it already knew.
+                lists.push((adb_service::preferred_port(), text));
+                Ok(merge_lan_services(lists))
+            }
+            Err(error) => {
+                let services = merge_lan_services(lists);
+                if services.is_empty() {
+                    return Err(error);
+                }
+                Ok(services)
+            }
+        }
+    }
 }
 
 fn listed_wireless_target(target: &Target, listing: &str) -> bool {
@@ -434,12 +495,11 @@ pub async fn connect_device(
     {
         return Err("此发现条目所用的本机 ADB 服务已断开，请刷新后重试。".into());
     }
-    let mut process = command_at_port(port);
     if let Some(code) = pairing_code {
         if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err("请输入六位无线配对码".into());
         }
-        let mut child = process
+        let mut child = command_at_port(port)
             .args(["pair", &address])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -462,19 +522,51 @@ pub async fn connect_device(
         }
         Ok("配对成功。设备会通过 mDNS 自动连接，也可使用无线调试页的连接地址进行 IP 直连。".into())
     } else {
-        process.args(["connect", &address]);
-        let text = output(process, SHORT).await?.checked()?;
-        if !text.lines().any(|line| {
-            line.starts_with("connected to ") || line.starts_with("already connected to ")
-        }) {
-            return Err(if text.trim().is_empty() {
-                "连接失败".into()
-            } else {
-                text.trim().into()
-            });
+        let result = connect_at(port, &address).await;
+        #[cfg(target_os = "macos")]
+        if let Err(error) = &result {
+            if let Some(endpoint) = route_failure(error, &address) {
+                // Only retry when the app can reach the exact port that ADB couldn't.
+                // Don't restart the shared server or replay a pairing code.
+                let probe = tokio::net::TcpStream::connect(endpoint);
+                if !matches!(timeout(Duration::from_secs(2), probe).await, Ok(Ok(_))) {
+                    return Err(format!("{error}\n请检查设备地址、网络连接和 macOS「系统设置 → 隐私与安全性 → 本地网络」权限。"));
+                }
+                match adb_service::recovery_port(port).await {
+                    Ok(Some(retry)) => return connect_at(retry, &address).await,
+                    Ok(None) => {}
+                    Err(reason) => return Err(format!("{error}\n无法启动独立 ADB 服务：{reason}")),
+                }
+            }
         }
-        Ok("连接成功".into())
+        result
     }
+}
+
+async fn connect_at(port: u16, address: &str) -> Result<String, String> {
+    let mut process = command_at_port(port);
+    process.args(["connect", address]);
+    let text = output(process, SHORT).await?.checked()?;
+    if text.lines().any(|line| {
+        line.starts_with("connected to ") || line.starts_with("already connected to ")
+    }) {
+        Ok("连接成功".into())
+    } else if text.trim().is_empty() {
+        Err("连接失败".into())
+    } else {
+        Err(text.trim().into())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn route_failure(error: &str, address: &str) -> Option<SocketAddr> {
+    if !error.contains("No route to host") {
+        return None;
+    }
+    let endpoint = address.parse::<SocketAddr>().ok()?;
+    let ip = endpoint.ip();
+    (!ip.is_unspecified() && !ip.is_multicast() && !ip.is_loopback() && endpoint.port() != 0)
+        .then_some(endpoint)
 }
 
 #[derive(Serialize)]
@@ -1412,6 +1504,80 @@ mod tests {
         assert!(shown.starts_with(conflict) && shown.contains("先备份"));
         let other = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]";
         assert_eq!(apk_install_error(other), other);
+    }
+
+    #[test]
+    fn route_retry_requires_an_unreachable_ip_endpoint() {
+        let error = "failed to connect to '192.0.2.8:5555': No route to host";
+        let address = "192.0.2.8:5555";
+        assert_eq!(route_failure(error, address), Some(address.parse().unwrap()));
+        for other in ["Connection refused", "failed to authenticate", "Operation timed out"] {
+            assert_eq!(route_failure(other, address), None);
+        }
+        for other in ["host:5555", "0.0.0.0:5555", "127.0.0.1:5037", "[ff02::1]:5555", "192.0.2.8:0"] {
+            assert_eq!(route_failure(error, other), None);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires an authorized test device and an ADB server with a broken route"]
+    async fn macos_route_recovery_on_device() {
+        let address = std::env::var("ADBTOOL_TEST_ADDRESS").unwrap();
+        let port = adb_service::DEFAULT_PORT;
+        adb_service::discover().await.unwrap();
+        let error = connect_at(port, &address).await.unwrap_err();
+        assert!(route_failure(&error, &address).is_some());
+        connect_device(address.clone(), None, Some(port)).await.unwrap();
+        let (a, b) = tokio::join!(adb_service::recovery_port(port), adb_service::recovery_port(port));
+        let retry = a.unwrap().unwrap();
+        assert_eq!(b.unwrap(), Some(retry));
+        assert_ne!(retry, port);
+        assert_eq!(adb_service::recovery_port(retry).await.unwrap(), None);
+        let servers = adb_service::discover().await.unwrap();
+        assert!(servers.iter().any(|(p, _)| *p == port));
+        let mut process = command_at_port(retry);
+        process.args(["-s", &address, "get-state"]);
+        let state = output(process, SHORT).await.unwrap().checked().unwrap();
+        assert_eq!(state.trim(), "device");
+        println!("Verified route recovery on ADB port {retry}");
+    }
+
+    #[test]
+    fn discovery_merges_interfaces_and_preserves_pairing_and_adb_server() {
+        let adb = "adb-one _adb-tls-connect._tcp 192.0.2.8:45001\n";
+        let bonjour = "adb-one _adb-tls-connect._tcp. 192.0.2.8:45001\n\
+            adb-one _adb-tls-pairing._tcp. 192.0.2.8:36002\n\
+            adb-tv _adb._tcp. 192.0.2.12:5555\n\
+            adb-tv _adb._tcp. 192.0.2.12:5555\n";
+        let devices = merge_lan_services(vec![(5050, adb.into()), (5037, bonjour.into())]);
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].kind, "pair");
+        assert_eq!(devices[0].address, "192.0.2.8:36002");
+        assert_eq!(devices[1].server_port, 5050);
+        assert_eq!(devices[2].kind, "legacy");
+        assert_eq!(devices[2].server_port, 5037);
+        let fallback = merge_lan_services(vec![(5037, String::new()), (5037, bonjour.into())]);
+        assert_eq!(fallback.len(), 3);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires a running ADB server and an Android device advertising on the LAN"]
+    async fn macos_lan_discovery_with_real_advertisements() {
+        let port = adb_service::preferred_port();
+        assert!(adb_service::compatible(port).await);
+        let adb = adb_service::request(port, "host:mdns:services")
+            .await
+            .unwrap();
+        let count = parse_mdns_services(&adb, port).count();
+        let services = list_lan_devices().await.unwrap();
+        println!("ADB alone: {count}, discovery dialog: {}", services.len());
+        assert!(!services.is_empty());
+        for service in &services {
+            assert!(adb_service::port_is_discovered(service.server_port));
+            validate_endpoint(&service.address).unwrap();
+        }
     }
 
     #[test]

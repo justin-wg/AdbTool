@@ -1,11 +1,12 @@
 [package]
 name = "adbtool"
-version = "0.1.32"
+version = "0.1.33"
 description = "ADB desktop toolkit"
 edition = "2021"
 license = "GPL-3.0-only"
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

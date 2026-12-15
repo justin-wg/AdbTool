@@ -25,7 +25,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const ADB_EXE: &str = if cfg!(windows) { "adb.exe" } else { "adb" };
 static EXECUTABLE: OnceLock<(PathBuf, bool)> = OnceLock::new();
 static SERVICES: RwLock<Vec<u16>> = RwLock::new(Vec::new());
-static DISCOVERY: Mutex<()> = Mutex::const_new(());
+// The discovery lock also protects the port of our optional network-only daemon.
+static DISCOVERY: Mutex<Option<u16>> = Mutex::const_new(None);
 #[cfg(target_os = "macos")]
 static UPGRADE_CHECKED: OnceLock<()> = OnceLock::new();
 
@@ -396,15 +397,25 @@ fn parse_windows_listeners(tasklist: &str, netstat: &str) -> Vec<u16> {
         .collect()
 }
 
-async fn start_server() -> Result<(u16, String), String> {
-    let port = TcpListener::bind((LOCAL, DEFAULT_PORT))
+async fn start_server(network_only: bool) -> Result<(u16, String), String> {
+    let preferred = if network_only { 0 } else { DEFAULT_PORT };
+    let port = TcpListener::bind((LOCAL, preferred))
         .or_else(|_| TcpListener::bind((LOCAL, 0)))
         .and_then(|listener| listener.local_addr())
         .map_err(|error| format!("无法为 ADB 分配本机端口（{error}）"))?
         .port();
     let mut command = crate::adb::client_command();
     // ADB treats a literal 127.0.0.1 in -L as remote. With only a port it binds loopback by default.
-    command.args(["-L", &format!("tcp:{port}"), "start-server"]);
+    command.args(["-L", &format!("tcp:{port}")]);
+    if network_only {
+        // Never compete with the regular server for USB or auto-connect other devices.
+        command
+            .env("ADB_USB", "0")
+            .env("ADB_MDNS", "0")
+            .env("ADB_MDNS_AUTO_CONNECT", "0")
+            .args(["--one-device", "adbtool-network-only"]);
+    }
+    command.arg("start-server");
     crate::adb::output(command, Duration::from_secs(12))
         .await?
         .checked()?;
@@ -412,6 +423,53 @@ async fn start_server() -> Result<(u16, String), String> {
         .await
         .ok_or("ADB 已启动，但读取设备列表失败")?;
     Ok((port, devices))
+}
+
+#[cfg(target_os = "macos")]
+async fn network_server() -> Option<u16> {
+    // The ADB daemon outlives the UI. Only reuse a daemon bearing our USB filter.
+    let processes = command_text(
+        "/usr/bin/pgrep".into(),
+        &["-fl", "^adb -L tcp:[0-9]+ .*--one-device adbtool-network-only$"],
+    )
+    .await;
+    for line in processes.lines() {
+        let Some(port) = line
+            .split_whitespace()
+            .nth(3)
+            .and_then(|socket| socket.strip_prefix("tcp:"))
+            .and_then(|port| port.parse().ok())
+        else {
+            continue;
+        };
+        if compatible(port).await {
+            return Some(port);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub async fn recovery_port(failed_port: u16) -> Result<Option<u16>, String> {
+    // Serialize with discovery and other reconnects so a burst starts at most one daemon.
+    let mut cached = DISCOVERY.lock().await;
+    let existing = match *cached {
+        Some(port) if compatible(port).await => Some(port),
+        _ => network_server().await,
+    };
+    let port = match existing {
+        Some(port) if port == failed_port => return Ok(None),
+        Some(port) => port,
+        None => start_server(true).await?.0,
+    };
+    *cached = Some(port);
+    let mut services = SERVICES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !services.contains(&port) {
+        services.push(port);
+    }
+    Ok(Some(port))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -466,10 +524,17 @@ async fn retire_old_bundled_server(servers: &[(u16, String)]) -> Option<u16> {
     None
 }
 
+fn order_servers(servers: &mut [(u16, String)], network_only: Option<u16>) {
+    servers.sort_by_key(|(port, devices)| {
+        (Some(*port) == network_only, devices.trim().is_empty(), *port != DEFAULT_PORT, *port)
+    });
+}
+
 pub async fn discover() -> Result<Vec<(u16, String)>, String> {
-    let _guard = DISCOVERY.lock().await;
+    let mut cached = DISCOVERY.lock().await;
     let mut ports = listener_ports().await;
     ports.extend([DEFAULT_PORT, preferred_port()]);
+    ports.extend(*cached);
     if let Ok(port) = env::var("ANDROID_ADB_SERVER_PORT")
         .unwrap_or_default()
         .parse::<u16>()
@@ -508,15 +573,20 @@ pub async fn discover() -> Result<Vec<(u16, String)>, String> {
     };
     #[cfg(not(target_os = "macos"))]
     let replaced = false;
-    if replaced || servers.is_empty() {
-        match start_server().await {
+    *cached = cached.filter(|port| servers.iter().any(|(p, _)| p == port));
+    #[cfg(target_os = "macos")]
+    if cached.is_none() && servers.iter().any(|(port, _)| *port != DEFAULT_PORT) {
+        *cached = network_server().await;
+    }
+    // A surviving network-only daemon cannot take over USB or mDNS pairing.
+    if replaced || servers.iter().all(|(port, _)| Some(*port) == *cached) {
+        match start_server(false).await {
             Ok(server) => servers.push(server),
             Err(error) if servers.is_empty() => return Err(error),
             Err(_) => {}
         }
     }
-    servers
-        .sort_by_key(|(port, devices)| (devices.trim().is_empty(), *port != DEFAULT_PORT, *port));
+    order_servers(&mut servers, *cached);
     *SERVICES
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -527,6 +597,15 @@ pub async fn discover() -> Result<Vec<(u16, String)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_only_daemon_never_takes_over_pairing_or_usb() {
+        let mut servers = [(62000, "wifi device".to_owned()), (DEFAULT_PORT, String::new())];
+        order_servers(&mut servers, Some(62000));
+        assert_eq!(servers[0].0, DEFAULT_PORT);
+        order_servers(&mut servers, None);
+        assert_eq!(servers[0].0, 62000);
+    }
 
     #[tokio::test]
     async fn tracker_handles_initial_race_duplicates_empty_frames_and_eof() {
